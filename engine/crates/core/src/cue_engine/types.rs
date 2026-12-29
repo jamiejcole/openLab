@@ -410,6 +410,13 @@ pub enum Input {
     RevertFade {
         cue: CueId,
     },
+    /// Live values of a cue, by what they are of, levels in dB (`live_values.rs`): heard at once if it
+    /// plays, from its start if it is loaded or in its pre-wait, and gone with its run. One at rest takes
+    /// none. No edit: the model keeps what it has.
+    SetLive {
+        cue: CueId,
+        values: Vec<(LevelParam, f64)>,
+    },
     /// Reset All (QLab's sidebar reset): every cue and preview stops at once as in Stop All,
     /// every cue is reset (broken at run time cleared, loaded unloaded), random groups forget
     /// their cycles and each list's playhead goes back to its first cue: the workspace as it

@@ -22,6 +22,7 @@ mod level;
 mod list_start;
 mod list_target;
 mod live_levels;
+mod live_values;
 mod operations;
 mod others;
 mod patch_fade;
@@ -580,6 +581,7 @@ impl CueEngine {
         if follow_edits {
             let tightened = self.follow_limits(&mut cx);
             self.follow_level_edits(tightened, &mut cx);
+            self.follow_waiting_edits(&mut cx);
             self.follow_patch_edits(&mut cx);
             self.follow_fade_preview(&mut cx);
         }
@@ -1013,6 +1015,11 @@ impl CueEngine {
             Input::RevertFade { cue } => {
                 if self.known(cue, cx) {
                     self.revert_fade(cue, cx);
+                }
+            }
+            Input::SetLive { cue, values } => {
+                if self.known(cue, cx) {
+                    self.set_live(cue, &values, cx);
                 }
             }
             Input::PanicCue { cue } => {

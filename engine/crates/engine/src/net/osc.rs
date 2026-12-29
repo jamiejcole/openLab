@@ -583,6 +583,7 @@ pub fn start(
         called_off: Throttle::default(),
         inflight: HashMap::new(),
         words: HashSet::new(),
+        reads: HashSet::new(),
         done: VecDeque::new(),
         overrides_waiting: Vec::new(),
         fail_udp_sends: config.fail_udp_sends,
@@ -1416,10 +1417,11 @@ fn has_room_kept(input: &OscInput) -> bool {
 }
 
 /// Most edits and saves of a show ([`crate::osc::ShowWord`]) sent on and not answered yet: a GO behind
-/// them waits for each. As many as queries may wait.
+/// them waits for each. As many as queries may wait. As many reads of live values again.
 const MAX_WORDS_WAITING: usize = crate::osc::MAX_QUERIES_WAITING;
 /// What the sender of one more is told.
 const TOO_MANY_WORDS: &str = "too many edits and saves are waiting: send it again";
+const TOO_MANY_READS: &str = "too many reads of live values are waiting: ask again";
 
 /// Most inputs waiting here whose stops of cues are heard already: the control loop looks each cue up.
 const MAX_HUSHED_HERE: usize = 64;
@@ -1585,6 +1587,8 @@ struct Actor {
     inflight: HashMap<RequestId, Option<Asker>>,
     /// Those of them that are edits and saves ([`crate::osc::ShowWord`]).
     words: HashSet<RequestId>,
+    /// Those that read a live value, apart from the edits: who only reads takes no edit's room.
+    reads: HashSet<RequestId>,
     /// Those done and not answered yet, in order.
     done: VecDeque<Done>,
     /// Override sets forwarded and not yet answered, in order: the published state does not
@@ -1604,11 +1608,12 @@ struct Asker {
     peer: Peer,
     doc: DocId,
     asked: Asking,
-    /// For an edit, a save or a switch of the show: it is told why one was refused too.
+    /// For an edit, a save or a switch of the show, and a read of a live value: it is told why one was
+    /// refused too.
     word: Option<OscAnswer>,
 }
 
-/// An edit or save that is done and has an answer.
+/// An edit, a save or a read of a live value that is done and has an answer.
 struct Done {
     peer: Peer,
     doc: DocId,
@@ -1616,6 +1621,8 @@ struct Done {
     data: serde_json::Value,
     /// The model revision it made.
     revision: u64,
+    /// It is a read.
+    asks: bool,
 }
 
 impl Actor {
@@ -1846,7 +1853,9 @@ impl Actor {
             ServerMessage::Result { id, outcome } => {
                 let denied = matches!(&outcome, Outcome::Error(why) if why.message == NOT_ALLOWED);
                 self.words.remove(&id);
+                let asks = self.reads.remove(&id);
                 let waited = self.inflight.remove(&id).flatten();
+                let asker = waited.as_ref().map(|waited| waited.peer);
                 if let Some(Asker {
                     peer,
                     doc,
@@ -1863,6 +1872,7 @@ impl Actor {
                                     asked,
                                     data: data.clone(),
                                     revision: ok.revision.unwrap_or(0),
+                                    asks,
                                 });
                             }
                         }
@@ -1875,6 +1885,9 @@ impl Actor {
                             self.tell_refused(peer, doc, &asked, known);
                         }
                     }
+                }
+                if let Some(peer) = asker {
+                    self.end_if_closing(peer);
                 }
                 self.overrides_waiting.retain(|w| w.0 != id);
                 let held = self.held.take();
@@ -2599,8 +2612,18 @@ impl Actor {
         let now = self.now();
         let shows = shows(&self.docs);
         let answer = self.osc.answer_query(now, &doc_shows(&shows));
-        if let Some((peer, replies)) = answer {
-            self.send_replies(peer, &replies);
+        if let Some((peer, outcome)) = answer {
+            // Nothing read as plain text gets here.
+            self.answered = true;
+            // One refused for want of room is told so; the rest of its pattern would be too, each at the
+            // cost of a reply.
+            let asked = outcome.input_docs.into_iter().zip(outcome.input_asked);
+            for ((doc, asked), input) in asked.zip(outcome.inputs) {
+                if !self.forward(peer, doc, input, asked) {
+                    break;
+                }
+            }
+            self.send_replies(peer, &outcome.replies);
         }
         for conn in self.closing.clone() {
             self.close_if_answered(conn);
@@ -2608,12 +2631,24 @@ impl Actor {
         self.publish();
     }
 
-    /// Forgets TCP connection `conn`, whose peer has ended its side, unless a query of its waits
-    /// for an answer: then once it has it.
+    /// After an answer to `peer`: ends its connection if it was only kept for that.
+    fn end_if_closing(&mut self, peer: Peer) {
+        if let Peer::Tcp { conn, .. } = peer
+            && self.closing.contains(&conn)
+        {
+            self.close_if_answered(conn);
+        }
+    }
+
+    /// Forgets TCP connection `conn`, whose peer has ended its side, unless a query, an edit or a read of a
+    /// live value of its waits for its answer: then once it has it. A GO has none when it goes well.
     fn close_if_answered(&mut self, conn: u64) {
         let waits = self.tcp.get(&conn).is_some_and(|c| {
-            let ip = c.ip;
-            self.osc.has_queries_of(Peer::Tcp { conn, ip })
+            let peer = Peer::Tcp { conn, ip: c.ip };
+            self.osc.has_queries_of(peer)
+                || self.done.iter().any(|done| done.peer == peer)
+                || (self.inflight.values().flatten())
+                    .any(|asker| asker.word.is_some() && asker.peer == peer)
         });
         if waits {
             self.closing.insert(conn);
@@ -2747,6 +2782,7 @@ impl Actor {
                 let replies = (self.osc).done(done.peer, now, show, &done.asked, &done.data);
                 self.send_replies(done.peer, &replies);
             }
+            self.end_if_closing(done.peer);
         }
     }
 
@@ -3022,7 +3058,7 @@ impl Actor {
             if stale && !stops_cues(&input) {
                 self.listener.inputs_dropped += 1;
             } else {
-                self.forward(peer, doc, input, asked);
+                let _ = self.forward(peer, doc, input, asked);
             }
         }
         self.send_replies(peer, &replies);
@@ -3052,26 +3088,33 @@ impl Actor {
         }
     }
 
-    fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput, asked: Asking) {
+    /// `false`: there was no room for it.
+    fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput, asked: Asking) -> bool {
         let room =
             (self.config.max_inflight).saturating_mul(1 + usize::from(has_room_kept(&input)));
         if self.inflight.len() >= room {
             self.listener.inputs_dropped += 1;
-            return;
+            return false;
         }
-        let word = match &input {
-            OscInput::Here(here) => here.word(),
-            _ => None,
+        let (word, asks) = match &input {
+            OscInput::Here(here) => (here.word(), here.asks_live()),
+            _ => (None, false),
         };
         // A switch to Show Mode is not what a flood of edits may keep out.
-        let counted = word.is_some_and(|word| !word.switches_mode());
-        let answer = word.map(|_| OscAnswer::default());
-        if counted && self.words.len() + self.done.len() >= MAX_WORDS_WAITING {
+        let edits = word.is_some_and(|word| !word.switches_mode());
+        let answer = (asks || word.is_some()).then(OscAnswer::default);
+        let done = self.done.iter().filter(|done| done.asks == asks).count();
+        let (counted, why) = if asks {
+            (&mut self.reads, TOO_MANY_READS)
+        } else {
+            (&mut self.words, TOO_MANY_WORDS)
+        };
+        if (asks || edits) && counted.len() + done >= MAX_WORDS_WAITING {
             self.listener.inputs_dropped += 1;
             if self.answered {
-                self.tell_refused(peer, doc, &asked, Some(TOO_MANY_WORDS));
+                self.tell_refused(peer, doc, &asked, Some(why));
             }
-            return;
+            return false;
         }
         let id = self.next_id();
         let may_fail = match &input {
@@ -3089,7 +3132,9 @@ impl Actor {
             word: answer.clone(),
         });
         self.inflight.insert(id, waiting);
-        if counted {
+        if asks {
+            self.reads.insert(id);
+        } else if edits {
             self.words.insert(id);
         }
         let ip = match peer {
@@ -3107,7 +3152,7 @@ impl Actor {
             } else {
                 self.overrides_waiting.push((id, switch, enabled));
             }
-            return;
+            return true;
         }
         if let OscInput::Here(here) = input {
             let sent = self.post(Inbox::OscHere {
@@ -3122,12 +3167,13 @@ impl Actor {
             if sent.is_err() {
                 self.inflight.remove(&id);
                 self.words.remove(&id);
+                self.reads.remove(&id);
             }
-            return;
+            return true;
         }
         let Some(message) = input.into_client_message(id) else {
             self.inflight.remove(&id);
-            return;
+            return true;
         };
         // Just before the input, so the show log says where a GO came from and which workspace
         // it was for: an un-prefixed GO is one input per open doc (DX-02). Only transport
@@ -3163,6 +3209,7 @@ impl Actor {
         if sent.is_err() {
             self.inflight.remove(&id);
         }
+        true
     }
 
     /// Sends one encoded OSC message to `peer`: UDP to its address on the reply port (its own, if it set one with `/udpReplyPort`), TCP

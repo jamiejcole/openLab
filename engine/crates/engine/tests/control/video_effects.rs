@@ -21,16 +21,18 @@ use crate::playback_rate::set_fields;
 use crate::show::process::shell;
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, LogLevel, Outcome, ServerMessage, TransportAction, WireWarning,
+    ClientMessage, DocId, LogLevel, Outcome, RequestId, ServerMessage, TransportAction, WireWarning,
 };
 use openlab_core::stage_link::{EffectsState, FromStage, LINK_VERSION, ToStage, encode};
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     BlendMode, Command, ContinueMode, Cue, CueKind, CueProperty, CueState, Effect, EffectId,
-    Effects, GroupMode, Medium, PictureLook, PictureRamp, PlayCount, Stage, StageId, Workspace,
+    Effects, GroupMode, Medium, PictureLook, PictureParam, PictureRamp, PlayCount, Stage, StageId,
+    Workspace,
 };
-use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{ControlConfig, Inbox, OscAnswer, reply_channel};
+use openlab_engine::osc::{Here, OverrideSwitch, parse_address};
 use openlab_engine::stage::{StageHostConfig, WriterGate};
 use serde_json::json;
 use uuid::Uuid;
@@ -1878,6 +1880,150 @@ fn a_playing_movie_follows_its_rate_from_any_rate_and_with_the_pitch_switch() {
         rig.s.run(u64::from(RATE));
         moves_at(&mut rig, 2.0, &format!("{rate}, {edit}"));
     }
+}
+
+/// A message of a remote's for a cue; what it is told of a value it asks for.
+fn osc(rig: &mut Rig, address: &str, args: &[f64]) -> Option<serde_json::Value> {
+    let (reply, mut told) = reply_channel();
+    let answer = OscAnswer::default();
+    let here = Here {
+        address: parse_address(address).unwrap().address,
+        args: args.iter().map(|v| rosc::OscType::Double(*v)).collect(),
+    };
+    rig.s.deliver(Inbox::OscHere {
+        doc: DocId(0),
+        id: RequestId(77),
+        here: Box::new(here),
+        input: OverrideSwitch::NetworkExternalInput,
+        source: "a test".into(),
+        answer: answer.clone(),
+        reply,
+    });
+    let done = told.try_recv().unwrap();
+    let ok = matches!(
+        &done,
+        ServerMessage::Result {
+            outcome: Outcome::Ok(_),
+            ..
+        }
+    );
+    assert!(ok, "{address}: {done:?}");
+    answer.get().cloned()
+}
+
+/// What picture `id` was told of its geometry's values after it was loaded: each, where it goes, and over
+/// how long from when.
+fn geometry_ramps(sent: &[ToStage], id: u64) -> Vec<(PictureParam, f64, u64, u64)> {
+    (sent.iter())
+        .filter_map(|m| match m {
+            ToStage::Ramp {
+                picture,
+                param,
+                ramp,
+            } if *picture == id => Some((*param, ramp.to, ramp.at, ramp.frames)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The picture played last, and when it was first played.
+fn last_play(sent: &[ToStage]) -> (u64, u64) {
+    let plays = |m: &ToStage| match m {
+        ToStage::Play { picture, at, .. } => Some((*picture, *at)),
+        _ => None,
+    };
+    let (last, _) = sent.iter().rev().find_map(plays).unwrap();
+    let mut plays = sent.iter().filter_map(plays);
+    plays.find(|(picture, _)| *picture == last).unwrap()
+}
+
+/// The picture's part of the flow "live values of a picture": it follows at once, the show keeps what it has,
+/// and a start is as saved, or, of a loaded cue, as set live, from its first frame.
+#[test]
+fn osc_live_picture_leaves_the_show_alone() {
+    use PictureParam::{Opacity, ScaleX, TranslationX, TranslationY};
+    let (mut rig, _) = rated_movie(1.0, true, PlayCount::Endless);
+    let doc = |rig: &Rig| rig.s.control().doc(DocId(0)).unwrap().snapshot();
+    let before = doc(&rig);
+    assert!(!before.document.dirty);
+    osc(&mut rig, "/cue/1/opacity/live", &[0.5]);
+    osc(&mut rig, "/cue/1/translation/live", &[10.0, -20.5]);
+    osc(&mut rig, "/cue/1/scale/x/live", &[1e9]);
+    osc(&mut rig, "/cue/1/translation/x/-/30/live", &[]);
+    rig.s.run(u64::from(RATE) / 10);
+    let sent = rig.sent();
+    let (playing, _) = last_play(&sent);
+    let edit = u64::from(RATE) / 100;
+    let told: Vec<_> = (geometry_ramps(&sent, playing).into_iter())
+        .map(|(param, to, _, frames)| (param, to, frames))
+        .collect();
+    let widest = PictureParam::ScaleX.clamp(1e9);
+    let want = [
+        (Opacity, 0.5, edit),
+        (TranslationX, 10.0, edit),
+        (TranslationY, -20.5, edit),
+        (ScaleX, widest, edit),
+        (TranslationX, -20.0, edit),
+    ];
+    assert_eq!(told, want);
+    let mut read = |address: &str| osc(&mut rig, address, &[]).unwrap();
+    assert_eq!(read("/cue/1/opacity/live"), json!(0.5));
+    assert_eq!(read("/cue/1/translation/live"), json!([-20.0, -20.5]));
+    assert_eq!(read("/cue/1/scale/live"), json!([widest, 1.0]));
+    osc(&mut rig, "/cue/1/opacity/+/0.1/live", &[]);
+    osc(&mut rig, "/cue/1/opacity/+/0.1/live", &[]);
+    assert_eq!(osc(&mut rig, "/cue/1/opacity/live", &[]), Some(json!(0.7)));
+    osc(&mut rig, "/cue/1/opacity/+/5/live", &[]);
+    assert_eq!(osc(&mut rig, "/cue/1/opacity/live", &[]), Some(json!(1.0)));
+    osc(&mut rig, "/cue/1/opacity/live", &[0.375]);
+    let after = doc(&rig);
+    assert_eq!(after.workspace, before.workspace);
+    assert_eq!(after.revision, before.revision);
+    assert!(!after.document.dirty && !after.document.can_undo);
+
+    // Through a pause, and then as saved.
+    rig.s.transport(TransportAction::PauseAll);
+    rig.s.run(u64::from(RATE) / 10);
+    rig.s.transport(TransportAction::ResumeAll);
+    rig.s.run(u64::from(RATE) / 10);
+    let sent = rig.sent();
+    let last = geometry_ramps(&sent, last_play(&sent).0);
+    let opacity = last.iter().rev().find(|(param, ..)| *param == Opacity);
+    assert_eq!(opacity.map(|o| o.1), Some(0.375));
+    rig.s.transport(TransportAction::HardStopAll);
+    rig.s.run(u64::from(RATE) / 10);
+    start(&mut rig.s, 1);
+    rig.s.run(u64::from(RATE) / 10);
+    let sent = rig.sent();
+    let (again, _) = last_play(&sent);
+    assert_ne!(again, playing);
+    assert_eq!(geometry_ramps(&sent, again), vec![]);
+    let saved = &before.workspace.find_cue(id(1)).unwrap().kind;
+    let CueKind::Video {
+        geometry: saved, ..
+    } = saved
+    else {
+        panic!("another kind")
+    };
+    assert!(sent.iter().any(|m| matches!(m,
+        ToStage::Load { picture, geometry, .. } if *picture == again && geometry == saved)));
+
+    rig.s.transport(TransportAction::HardStopAll);
+    rig.s.transport(TransportAction::Load {
+        cue: id(1),
+        at: 0.0,
+    });
+    rig.s.run(u64::from(RATE) / 10);
+    osc(&mut rig, "/cue/1/opacity/live", &[0.25]);
+    start(&mut rig.s, 1);
+    rig.s.run(u64::from(RATE) / 10);
+    let sent = rig.sent();
+    let (loaded, at) = last_play(&sent);
+    assert_eq!(
+        geometry_ramps(&sent, loaded),
+        vec![(Opacity, 0.25, at, 0)],
+        "from its first frame"
+    );
 }
 
 /// The rate and the pitch switch edited one after the other while the disk is slow to give the

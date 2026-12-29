@@ -397,12 +397,9 @@ impl Osc {
     }
 
     /// Answers the oldest waiting query from the docs as they are now, with the rights its peer
-    /// has now: the peer and the replies to it. `None`: none waits, or what it asked is gone.
-    pub fn answer_query(
-        &mut self,
-        now: Duration,
-        docs: &[DocShow<'_>],
-    ) -> Option<(Peer, Vec<OscMessage>)> {
+    /// has now: the peer, the replies to it, and for a value of the moment the inputs that read it.
+    /// `None`: none waits, or what it asked is gone.
+    pub fn answer_query(&mut self, now: Duration, docs: &[DocShow<'_>]) -> Option<(Peer, Outcome)> {
         let query = self.queries.pop_front()?;
         let show = docs.iter().find(|d| d.doc == query.doc)?.show;
         if show.workspace_id() != query.workspace {
@@ -429,7 +426,7 @@ impl Osc {
             let WaitingQuery { parsed, args, .. } = &query;
             self.answer(query.doc, show, parsed, args, &ask, &mut out);
         }
-        Some((query.peer, out.replies))
+        Some((query.peer, out))
     }
 
     /// Puts a heavy query in line, or refuses it if its host or all of them have too many there.
@@ -791,7 +788,7 @@ impl Osc {
             matches!(
                 parsed.address,
                 Address::Cue {
-                    verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Step { .. },
+                    verb: Verb::Field(_) | Verb::Live(_) | Verb::Toggle(_) | Verb::Step { .. },
                     ..
                 }
             )
@@ -1371,13 +1368,14 @@ impl Osc {
             self.stats.matches_capped += 1;
         }
         for input in resolved.inputs {
+            let own = dispatch::own_path(show, &parsed.address, &input);
             if out.inputs.len() >= MAX_INPUTS_PER_CALL {
                 self.stats.inputs_capped += 1;
             } else {
                 out.inputs.push(input);
                 out.input_docs.push(doc);
                 out.input_asked
-                    .push((ask.asked.to_owned(), ask.path.to_owned()));
+                    .push((ask.asked.to_owned(), own.unwrap_or(ask.path.to_owned())));
             }
         }
         let writes = matches!(&parsed.address, Address::Cue { verb, .. } if verb.writes(args));

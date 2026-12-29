@@ -736,6 +736,17 @@ fn fades_and_level_edits_keep_to_their_side() {
     let edit = rig.tick(300);
     assert_eq!(ramped(&edit), vec![id(1)]);
     assert_eq!(ramped(&audition_voices(&edit)), vec![id(2)]);
+    // So does a live level, which leaves a preview alone as an edit does.
+    let mut live = |now, n| {
+        let values = vec![(LevelParam::Master, -20.0)];
+        rig.at(now, Input::SetLive { cue: id(n), values })
+    };
+    let (shown, tried) = (live(400, 1), live(400, 2));
+    assert_eq!(ramped(&shown), vec![id(1)]);
+    house_untouched(&tried);
+    assert_eq!(ramped(&audition_voices(&tried)), vec![id(2)]);
+    let heard = rig.engine.live_values(id(2), 500);
+    assert!(heard.contains(&(LevelParam::Master, db_to_gain(-20.0))));
 }
 
 #[test]

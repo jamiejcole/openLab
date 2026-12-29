@@ -155,6 +155,7 @@ fn kind(input: &Input) -> Kind {
         | Input::Seek { .. }
         | Input::Preview { .. }
         | Input::RevertFade { .. }
+        | Input::SetLive { .. }
         | Input::PlayheadNext { .. }
         | Input::PlayheadPrevious { .. }
         | Input::PlayheadSequence { .. }
@@ -644,6 +645,7 @@ impl CueEngine {
             // What they put back stays so, and what stops has its turn.
             Input::Reset { .. }
             | Input::RevertFade { .. }
+            | Input::SetLive { .. }
             | Input::StopAll
             | Input::HardStopAll
             | Input::Panic { .. }

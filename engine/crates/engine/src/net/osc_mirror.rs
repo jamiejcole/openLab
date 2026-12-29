@@ -21,8 +21,8 @@ use openlab_core::protocol::{
     Upsert, WaitProgress, WireCueState, WireWait,
 };
 use openlab_core::{
-    Cue, CueId, CueKind, CueList, CueListId, CueProperty, MAX_CHANNELS, MidiMessageType, OscAccess,
-    OscRights, StageId, Workspace, WorkspaceId,
+    Cue, CueId, CueKind, CueList, CueListId, CueProperty, MidiMessageType, OscAccess, OscRights,
+    StageId, Workspace, WorkspaceId,
 };
 use serde_json::{Map, Value, json};
 
@@ -926,19 +926,9 @@ impl MirrorShow<'_> {
                 json!(writes::rows(&self.0.workspace, &cue.kind, 0)?.first()?)
             }
             CueField::Levels => {
-                let levels = cue.kind.levels()?;
                 let file = self.0.files.get(&id).and_then(|(_, channels)| *channels);
-                let mic = match &cue.kind {
-                    CueKind::Mic { channels, .. } => u32::from(*channels),
-                    _ => 0,
-                };
-                let routed = levels.crosspoints.iter().map(|c| c.input + 1).max();
-                let rows = (levels.input_db.len() as u32)
-                    .max(file.map_or(0, u32::from))
-                    .max(routed.unwrap_or(0))
-                    .max(mic)
-                    .min(MAX_CHANNELS);
-                json!(writes::rows(&self.0.workspace, &cue.kind, rows as usize)?)
+                let rows = writes::inputs_of(cue, file)?;
+                json!(writes::rows(&self.0.workspace, &cue.kind, rows)?)
             }
             CueField::Name => json!(cue.name),
             CueField::Number => json!(cue.number.as_deref().unwrap_or("")),

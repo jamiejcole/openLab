@@ -8,16 +8,21 @@ use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 use openlab_core::protocol::{ClientMessage, ErrorCode, RequestId, TransportAction, WireCueState};
-use openlab_core::{CueId, CueList, CueListId, CueProperty, CueState, OscAccess, WorkspaceId};
+use openlab_core::{
+    CueId, CueList, CueListId, CueProperty, CueState, Input, OscAccess, WorkspaceId,
+};
 use serde_json::{Value, json};
 
 use super::hush::stops_of_cues;
 use super::inbox::reply;
-use super::{DocCx, ReplyTx, fail, ok};
+use super::{DocCx, OscAnswer, ReplyTx, fail, ok};
 use crate::osc::{
     CueField, Here, MATCH_BUDGET, OscInput, OscShow, Parsed, STATUS_ERROR, Setting, Target,
     resolve, writes,
 };
+
+/// What the sender of a read of a live value is told while the show has no time for it.
+const NO_TIME: &str = "live values are asked for faster than this show can tell them: ask again";
 
 /// The show as it is, as far as a [`Here`] asks.
 struct Standing<'a, 'b>(&'a DocCx<'b>);
@@ -151,6 +156,19 @@ impl OscShow for Standing<'_, '_> {
         writes::stepped(self.0.doc.model.ws(), id, field, by, file)
     }
 
+    fn live_value(&self, id: CueId, field: CueField) -> Option<Value> {
+        let doc = &self.0.doc;
+        let ws = doc.model.ws();
+        let live = doc.model.engine().live_values(id, self.0.now());
+        let file = doc.checks.file_channels(id);
+        writes::live_value(ws, ws.find_cue(id)?, field, &live, file)
+    }
+
+    fn live_stepped(&self, id: CueId, field: CueField, by: f64) -> Option<f64> {
+        let now = self.live_value(id, field)?;
+        writes::live_stepped(self.0.doc.model.ws(), field, &now, by)
+    }
+
     fn has_folder(&self) -> bool {
         self.0.doc.show_path.is_some()
     }
@@ -184,8 +202,20 @@ impl DocCx<'_> {
         actions.flat_map(stops_of_cues).collect()
     }
 
-    pub(super) fn osc_here(&mut self, id: RequestId, here: Here, source: String, to: &ReplyTx) {
+    pub(super) fn osc_here(
+        &mut self,
+        id: RequestId,
+        here: Here,
+        source: String,
+        answer: &OscAnswer,
+        to: &ReplyTx,
+    ) {
         let aside = here.names_its_list();
+        let asks = here.asks_live();
+        let began = self.eng.config.stall_clock.now();
+        if asks && !self.eng.osc_reads.has_time(began) {
+            return fail(to, id, ErrorCode::CommandRefused, NO_TIME);
+        }
         let Here { address, args } = here;
         let parsed = Parsed {
             workspace: None,
@@ -199,10 +229,25 @@ impl DocCx<'_> {
             let text = "there is no such cue (or none at the playhead), or it does not take this";
             return fail(to, id, ErrorCode::NotFound, text);
         }
+        if asks {
+            let data = resolved.replies.into_iter().find_map(|reply| reply.data);
+            if let Some(data) = data {
+                let _ = answer.set(data);
+            }
+            let ended = self.eng.config.stall_clock.now();
+            self.eng.osc_reads.took(began, ended);
+            return reply(to, ok(id, None));
+        }
         // One cue, or one list: at most one thing to do.
         let input = resolved.inputs.into_iter().next();
         if let Some(OscInput::ActiveList(list)) = input {
             self.go_to_list(list);
+            return reply(to, ok(id, None));
+        }
+        // No command: nothing is edited, so nothing is saved, undone or told to the apps.
+        if let Some(OscInput::Live { cue, values }) = input {
+            let now = self.now();
+            self.feed(Input::SetLive { cue, values }, now);
             return reply(to, ok(id, None));
         }
         // Of the list the operator is on, it is as any move of its playhead.

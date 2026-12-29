@@ -68,9 +68,9 @@ passcode and the rights it gives:
 
 | Right | Lets a remote |
 |---|---|
-| View | read cue properties and the cue lists, receive updates and [events](#events), edit cue notes, set its reply port |
+| View | read cue properties, [live values](#live-values) and the cue lists, receive updates and [events](#events), edit cue notes, set its reply port |
 | Edit | change cue names, numbers, waits, durations, armed and flagged, flip a cue's switches, move the selection, switch always audition, add, move, delete and number cues, undo, save, and switch Show Mode |
-| Control | GO, stop, pause, panic, reset, move the playhead, change the current cue list, switch live fade preview, and start, stop or load single cues |
+| Control | GO, stop, pause, panic, reset, move the playhead, change the current cue list, switch live fade preview, start, stop or load single cues, and set [live values](#live-values), which edit nothing |
 
 Edit and Control need View. The **No Passcode** row says what a remote may do before it sends a
 passcode. A new workspace has one random passcode with every right and nothing without a
@@ -444,7 +444,7 @@ the same way as one made in the app, Show Mode or not: it is the Edit right that
 | `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.
 | `/cue/{number}/fadeNumberType` | int | How a fade's values are written: `0` whole numbers, `1` floats. Another value is an `error`; a write on a cue set to no fade changes nothing. Network cues only |
 | `/cue/{number}/fps` | whole number, 1 to 120 | Messages a second a Network cue sends over its duration; another number is an `error`. Network cues only |
-| `/cue/{number}/rate` | number above 0 | An Audio or Video cue's playback rate. Below 0.03 is held at 0.03, above 33 at 33; 0, a negative or no number is an `error`. Takes effect from the cue's next GO. Audio and Video cues only |
+| `/cue/{number}/rate` | number above 0 | An Audio or Video cue's playback rate. Below 0.03 is held at 0.03, above 33 at 33; 0, a negative or no number is an `error`. A cue that plays follows at once. Audio and Video cues only |
 | `/cue/{number}/preservePitch` | 1 or 0, or true or false | Whether a rate other than 1 keeps the pitch. Audio and Video cues only |
 | `/cue/{number}/cartPosition` | read only | A cart's cue's tile as `[row, column]`, counted from 1; `[0, 0]` for a cue not in a cart. The `/row` and `/column` selectors are not built |
 | `/cue/{number}/cartRows` | read only | A cart's rows. Only a cart answers: name it by its number, by its id (`/cue_id/{id}/cartRows`) or with a pattern. A cue, or a cue list that is not a cart, has none (`error`). Change the grid in the app |
@@ -475,6 +475,46 @@ id, `selected`, `active`, or a pattern, whose cues each move from their own valu
   is an `error`.
 - **The same step twice within 100 ms counts once**, as any [repeat](#things-to-know). For a fast knob send steps of
   different sizes, or fewer and larger ones.
+
+### Live values
+
+With `/live` as its last part an address reads or sets what the cue has **now**, as it is heard or seen, and not
+what the show has saved. Nothing is edited: the inspector keeps its value, the show is not marked as changed, there is
+nothing to undo, and it works in Show Mode. Setting needs the **Control** right alone, reading View or Control.
+
+| Address | Arguments | Notes |
+|---|---|---|
+| `/cue/{number}/level/live` | row, column, dB | One level, named as for `level`. With only a row and a column it reads |
+| `/cue/{number}/level/{row}/{column}/live` | dB | the same, with the place in the address: `/cue/5/level/0/0/live -12` |
+| `/cue/{number}/sliderLevel/live` | column, dB | one level of the main row. With only a column it reads |
+| `/cue/{number}/sliderLevel/{column}/live` | dB | the same, with the column in the address |
+| `/cue/{number}/levels/live` | read only | every level, in lists as `levels` gives them |
+| `/cue/{number}/sliderLevels/live` | read only | the main row as one list |
+| `/cue/{number}/opacity/live` | 0 to 1 | of a Video or Text cue, as the rows after it |
+| `/cue/{number}/translation/live` | x and y, pixels | Reads `[x, y]` |
+| `/cue/{number}/translation/x/live` | pixels | x alone; y stays |
+| `/cue/{number}/translation/y/live` | pixels | y alone |
+| `/cue/{number}/scale/live` | x and y | Reads `[x, y]` |
+| `/cue/{number}/scale/x/live` | number | x alone; y stays |
+| `/cue/{number}/scale/y/live` | number | y alone |
+| `/cue/{number}/{field}/+/live` | the step; Control | a [step](#steps) from what is heard or seen: `/cue/5/level/0/0/+/live 3`. Not of a pair. Likewise `/-/live` |
+| `/cue/{number}/{field}/+/{step}/live` | none; Control | the same, with the step in the address. Likewise `/-/{step}/live` |
+
+- **A cue that plays or is paused** follows at once, over a few milliseconds, and keeps the live value through pauses
+  and loops until it ends or is stopped. Its next start is as saved.
+- **A cue that is loaded or in its pre-wait** starts at the live value.
+- **A cue at rest** keeps nothing: the message succeeds, and a read gives the saved value.
+- **A Fade cue that is moving the same value ends** there and then, without stopping its target. One that starts later
+  moves on from the live value.
+- **An edit of the same value** in the app or by a remote takes over from the live one; an edit of another does not.
+- **A limit holds the value**, for a step too: past the workspace's volume limits a level stays at the limit, and an
+  opacity over 1 is 1. That differs from an edit by a step, which is refused there.
+- A muted output or crosspoint stays muted.
+- `/live` comes last: `/cue/5/level/0/0/live/+` is an `error`. Of these words `valuesForKeys` knows only
+  `colorName/live`.
+- Reads of live values are answered in turn with everything else that is sent to the show, and those of a pattern only
+  when nothing else waits. Of a pattern over more than 256 cues the first 256 answer, then one `error` says to ask
+  again. Lists of every level asked for without a pause may be answered so too.
 
 What a cue is and does, for a remote that shows it. All are read only:
 
@@ -718,7 +758,8 @@ argument, or a name that is none of these, is an `error`.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group and Cue List are
   openLab's.
 - **A level is moved alone**, whatever it is ganged with, and an output is named by its number, not its name.
-  Words that change only the running cue (`/live`) are not answered.
+- [Live values](#live-values) are there for levels, opacity, translation and scale, not for `rate` or the other
+  words. A live value read from a cue at rest is the saved one; QLab 5 goes on giving the last live one.
 - A cue has no OSC trigger address of its own; start it by number or id.
 - `defaultName` knows no name for a cue that acts on another (a Fade, a Stop): the app names those after
   their target, in the computer's language.

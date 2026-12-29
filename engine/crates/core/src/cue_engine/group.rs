@@ -407,7 +407,11 @@ impl CueEngine {
                     (true, true) => self.shuffled(children),
                 };
                 let child = self.child_at(children, *loop_, &order, offset, cx);
-                Aim { order, child }
+                Aim {
+                    order,
+                    child,
+                    ..Aim::default()
+                }
             }
             GroupMode::StartRandom => {
                 let kept = (old.child.map(|a| a.cue))
@@ -422,6 +426,7 @@ impl CueEngine {
                         place: 0,
                         from: offset,
                     }),
+                    ..Aim::default()
                 }
             }
             GroupMode::Timeline

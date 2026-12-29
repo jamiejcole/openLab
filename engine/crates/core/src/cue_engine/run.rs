@@ -10,6 +10,7 @@ use crate::model::CueId;
 use crate::playback_rate::Playback;
 
 use super::level::{Level, LevelParam, Played};
+use super::live_values::Waiting;
 use super::time::SampleTime;
 use super::timers::Timer;
 use super::types::{BrokenReason, CueState, RunId};
@@ -76,18 +77,28 @@ pub(super) struct Loaded {
     /// Loaded by a seek: the action starts at this file frame (device rate), not at
     /// `action_offset`, which is then 0.
     pub seek: Option<SampleTime>,
-    /// Of a playlist or random group loaded into its action.
+    /// Of a playlist or random group loaded into its action, and of a cue with live values.
     pub aim: Option<Box<Aim>>,
 }
 
-/// What a playlist or random group loaded to a time starts with, settled at the load so that it is
-/// loaded too.
+impl Loaded {
+    /// The live values its voice is to start at.
+    pub fn live(&self) -> &Waiting {
+        static NONE: Waiting = Waiting::new();
+        self.aim.as_ref().map_or(&NONE, |aim| &aim.live)
+    }
+}
+
+/// What a loaded cue starts with besides its time. A playlist or random group's children are settled at the
+/// load so that they are loaded too.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Aim {
     /// A shuffled playlist's order. Empty for any other.
     pub order: Vec<CueId>,
     /// The child the time falls in, with its place in the pass. None if the time falls in none.
     pub child: Option<Aimed>,
+    /// Live values the voice of a cue that has one is to start at (`live_values.rs`).
+    pub live: Waiting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +206,8 @@ pub(super) struct Run {
     /// Audio cues: the gains Fade cues have set or are moving (the model's levels apply to the
     /// rest). They belong to this run and go with it.
     pub levels: BTreeMap<LevelParam, Level>,
+    /// Live values set before its voice has started, which starts at them (`live_values.rs`).
+    pub waiting: Waiting,
     /// Audio cues: the Fade cues whose ramps are moving its levels now (it reports `fading`).
     pub faders: BTreeSet<CueId>,
     /// Audio cues with a started voice: what the voice has been given (`live_levels.rs`).
@@ -457,6 +470,7 @@ impl Run {
             started_in: None,
             group,
             levels: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             faders: BTreeSet::new(),
             given: None,
             effects: Default::default(),
@@ -469,6 +483,11 @@ impl Run {
             duck: DuckLevel::NONE,
             net: None,
         }
+    }
+
+    /// Whether it waits for its action to start.
+    pub fn is_before_its_action(&self) -> bool {
+        matches!(self.phase, Phase::PreWait { .. })
     }
 
     pub fn state(&self) -> CueState {

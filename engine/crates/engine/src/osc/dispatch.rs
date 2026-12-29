@@ -10,11 +10,11 @@ use std::ops::ControlFlow;
 
 use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, TransportAction};
 use openlab_core::{
-    Command, ContinueMode, CueColor, CueId, CueListId, CueProperty, FillStyle, MAX_CROP,
-    MAX_CUE_LAYER, MAX_DB, MAX_FADE_VALUE, MAX_PANIC_DURATION, MAX_PLAYBACK_RATE, MAX_SCALE,
-    MAX_SEND_RATE, MAX_TEXT_CUE_BYTES, MAX_TIME, MAX_TRANSLATION, MIN_PLAYBACK_RATE, MIN_SEND_RATE,
-    MediaRef, NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight,
-    OscRights, PatchId, SILENCE_DB, TargetType, WorkspaceId,
+    Command, ContinueMode, CueColor, CueId, CueListId, CueProperty, FillStyle, LevelParam,
+    MAX_CROP, MAX_CUE_LAYER, MAX_DB, MAX_FADE_VALUE, MAX_PANIC_DURATION, MAX_PLAYBACK_RATE,
+    MAX_SCALE, MAX_SEND_RATE, MAX_TEXT_CUE_BYTES, MAX_TIME, MAX_TRANSLATION, MIN_PLAYBACK_RATE,
+    MIN_SEND_RATE, MediaRef, NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction,
+    OscRight, OscRights, PatchId, SILENCE_DB, TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -85,6 +85,16 @@ pub trait OscShow {
     /// round at its ends. `None`: it has no value to count from, or there is nothing that far. The plain
     /// write's own limits are not judged here. Asked only where [`Self::knows_place`].
     fn stepped(&self, _id: CueId, _field: CueField, _by: f64) -> Option<f64> {
+        None
+    }
+    /// What `field` of `id` is now, as heard or seen, whatever is saved; the saved value where nothing
+    /// else rules it. `None`: the cue has none. Off [`Self::knows_place`] it only says whether it has.
+    fn live_value(&self, id: CueId, field: CueField) -> Option<Value> {
+        self.cue_property(id, field)
+    }
+    /// What `field` of `id` comes to `by` further on from [`Self::live_value`]; at a limit it stays there.
+    /// Asked only where [`Self::knows_place`].
+    fn live_stepped(&self, _id: CueId, _field: CueField, _by: f64) -> Option<f64> {
         None
     }
     /// Whether the show has a folder, which a file named without its own is looked for in.
@@ -489,6 +499,11 @@ pub enum OscInput {
     },
     /// Something for where the operator is: the control loop works it out in its turn.
     Here(Box<Here>),
+    /// Values of a cue for as long as it plays, which edit nothing (`/live`). The control loop's alone.
+    Live {
+        cue: CueId,
+        values: Vec<(LevelParam, f64)>,
+    },
     /// Makes this cue list the active one; its playhead stays. The control loop's alone.
     ActiveList(CueListId),
 }
@@ -574,9 +589,16 @@ impl Here {
         }
     }
 
-    /// Whether it writes to the cue.
+    /// Whether it edits the cue.
     pub(crate) fn writes(&self) -> bool {
-        matches!(&self.address, Address::Cue { verb, .. } if verb.writes(&self.args))
+        matches!(&self.address, Address::Cue { verb, .. }
+            if verb.writes(&self.args) && !verb.is_live())
+    }
+
+    /// Whether it asks for a value of the moment, which only the control loop knows.
+    pub fn asks_live(&self) -> bool {
+        matches!(&self.address, Address::Cue { verb, .. }
+            if verb.is_live() && verb.reads(&self.args))
     }
 
     /// Whether it moves the playhead of a list it names, which leaves the operator on theirs.
@@ -606,7 +628,8 @@ impl Here {
                 reset.then_some(CalledOff::Done)
             }
             Address::Cue {
-                verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Step { .. } | Verb::Reset,
+                verb:
+                    Verb::Field(_) | Verb::Live(_) | Verb::Toggle(_) | Verb::Step { .. } | Verb::Reset,
                 ..
             }
             | Address::ActiveList { .. }
@@ -637,7 +660,9 @@ impl OscInput {
                 coalesce: None,
             },
             Self::Request(request) => ClientMessage::Request { id, request },
-            Self::Override { .. } | Self::Here(_) | Self::ActiveList(_) => return None,
+            Self::Override { .. } | Self::Here(_) | Self::ActiveList(_) | Self::Live { .. } => {
+                return None;
+            }
         })
     }
 }
@@ -689,14 +714,19 @@ pub enum Verb {
     AuditionPreview,
     /// Reads the field with no argument, writes it with one.
     Field(CueField),
+    /// `/live` after a field: its value of the moment, read or set as [`Self::Field`] is, but nothing that
+    /// is saved.
+    Live(CueField),
     /// `/toggle` after a field that is a switch: flips it.
     Toggle(CueField),
     /// `/+` or `/-` after a field: that much more or less than it has now. `by` is the last part of the
-    /// address, `None` where the step is the argument.
+    /// address, `None` where the step is the argument. `live`: with `/live` after it, from and to the value
+    /// of the moment.
     Step {
         field: CueField,
         up: bool,
         by: Option<Amount>,
+        live: bool,
     },
 }
 
@@ -736,11 +766,18 @@ impl Verb {
             Self::AuditionGo => "auditionGo",
             Self::AuditionPreview => "auditionPreview",
             Self::Field(field) => return field.path(),
+            Self::Live(field) => return format!("{}/live", field.path()).into(),
             Self::Toggle(field) => return format!("{}/toggle", field.path()).into(),
-            Self::Step { field, up, by } => {
+            Self::Step {
+                field,
+                up,
+                by,
+                live,
+            } => {
                 let sign = if up { '+' } else { '-' };
                 let by = by.map_or(String::new(), |by| format!("/{}", by.get()));
-                return format!("{}/{sign}{by}", field.path()).into();
+                let live = if live { "/live" } else { "" };
+                return format!("{}/{sign}{by}{live}", field.path()).into();
             }
         })
     }
@@ -916,6 +953,24 @@ impl CueField {
             )
     }
 
+    /// Whether `/live` after it reads and sets it for the moment alone. Of the lists it only reads.
+    fn is_live(self) -> bool {
+        matches!(
+            self,
+            Self::Level(_)
+                | Self::Levels
+                | Self::SliderLevel(_)
+                | Self::SliderLevels
+                | Self::Opacity
+                | Self::Translation
+                | Self::TranslationX
+                | Self::TranslationY
+                | Self::Scale
+                | Self::ScaleX
+                | Self::ScaleY
+        )
+    }
+
     /// Whether it answers for the words of a list.
     fn is_values(self) -> bool {
         matches!(self, Self::ValuesForKeys | Self::ValuesForKeysWithArguments)
@@ -948,6 +1003,7 @@ impl Verb {
     pub fn writes(self, args: &[OscType]) -> bool {
         match self {
             Self::Field(field) => !field.is_playhead() && !field.is_read(args),
+            Self::Live(field) => !field.is_read(args),
             Self::Toggle(_) | Self::Step { .. } => true,
             _ => false,
         }
@@ -960,7 +1016,12 @@ impl Verb {
 
     /// Whether it asks for one.
     fn reads(self, args: &[OscType]) -> bool {
-        matches!(self, Self::Field(field) if field.is_read(args))
+        matches!(self, Self::Field(field) | Self::Live(field) if field.is_read(args))
+    }
+
+    /// Whether it is for the moment alone.
+    fn is_live(self) -> bool {
+        matches!(self, Self::Live(_) | Self::Step { live: true, .. })
     }
 }
 
@@ -1515,6 +1576,17 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::ScaleY),
     Verb::Field(CueField::Levels),
     Verb::Field(CueField::SliderLevels),
+    Verb::Live(CueField::Level(None)),
+    Verb::Live(CueField::Levels),
+    Verb::Live(CueField::SliderLevel(None)),
+    Verb::Live(CueField::SliderLevels),
+    Verb::Live(CueField::Opacity),
+    Verb::Live(CueField::Translation),
+    Verb::Live(CueField::TranslationX),
+    Verb::Live(CueField::TranslationY),
+    Verb::Live(CueField::Scale),
+    Verb::Live(CueField::ScaleX),
+    Verb::Live(CueField::ScaleY),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -1540,6 +1612,22 @@ fn step_verb(parts: &[&str]) -> Option<Verb> {
             field,
             up: *sign == "+",
             by,
+            live: false,
+        }),
+        _ => None,
+    }
+}
+
+/// The verb of an address whose last part is `/live`, by the parts before it; `None`: they are of nothing
+/// that has a value of the moment.
+fn live_verb(parts: &[&str]) -> Option<Verb> {
+    match verb_of(parts)? {
+        Verb::Field(field) if field.is_live() => Some(Verb::Live(field)),
+        Verb::Step { field, up, by, .. } if field.is_live() => Some(Verb::Step {
+            field,
+            up,
+            by,
+            live: true,
         }),
         _ => None,
     }
@@ -1547,6 +1635,11 @@ fn step_verb(parts: &[&str]) -> Option<Verb> {
 
 /// The verb of the address parts after the cue; `None` for none by that name.
 fn verb_of(parts: &[&str]) -> Option<Verb> {
+    if let [parts @ .., "live"] = parts
+        && let Some(live) = live_verb(parts)
+    {
+        return Some(live);
+    }
     if let Some(step) = step_verb(parts) {
         return Some(step);
     }
@@ -1585,10 +1678,10 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
 /// - Edit: writing any other cue property (name, number, pre-wait, post-wait, duration, armed,
 ///   flagged), `/toggle`, `/+` and `/-` included, `/select`, and what edits, saves or switches the show
 ///   ([`ShowWord`]).
-/// - Control: transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/panicInTime`, `/pause`, `/resume`,
-///   `/reset`, the cue verbs `start` ... `auditionPreview`), every move of a playhead or to another
-///   active list, and an address nothing answers to (a peer
-///   without Control is told `denied` for it, as for any transport).
+/// - Control: a value for the moment alone (`/live`), transport (`/go`, `/stop`, `/hardStop`, `/panic`,
+///   `/panicInTime`, `/pause`, `/resume`, `/reset`, the cue verbs `start` ... `auditionPreview`), every
+///   move of a playhead or to another active list, and an address nothing answers to (a peer without
+///   Control is told `denied` for it, as for any transport).
 ///
 /// [`is_allowed`] is what judges a message: one address may be sent with either of two rights.
 pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
@@ -1641,6 +1734,7 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
             // A property without an argument is a read.
             _ if verb.reads(args) => OscRight::View,
             _ if verb.moves_playhead(args) => OscRight::Control,
+            _ if verb.is_live() => OscRight::Control,
             Verb::Field(CueField::Notes)
             | Verb::Step {
                 field: CueField::Notes,
@@ -1654,14 +1748,14 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
 
 /// Whether a peer with `rights` may send the message. QLab 5 lets Edit or Control set
 /// `/auditionMonitors`, and Edit alone `/toggleAuditionMonitors`. `/select_id` selects, which here
-/// moves the playhead, so either right does.
+/// moves the playhead, so either right does. A value of the moment is read with View or Control.
 pub fn is_allowed(rights: OscRights, address: &Address, args: &[OscType]) -> bool {
     let either = matches!(
         address,
         Address::AuditionMonitors
             | Address::ToggleAuditionMonitors { own_word: false }
             | Address::Select(PlayheadTarget::Id(_))
-    );
+    ) || matches!(address, Address::Cue { verb, .. } if verb.is_live() && verb.reads(args));
     required_right(address, args)
         .is_none_or(|right| rights.allows(right) || (either && rights.allows(OscRight::Control)))
 }
@@ -2566,6 +2660,23 @@ fn target_path(show: &dyn OscShow, target: Target, verb: Verb) -> String {
     }
 }
 
+/// The path the answer of the control loop to `input` is given under, where `asked` named its cue
+/// indirectly: that cue's, as for an answer given at once.
+pub(super) fn own_path(show: &dyn OscShow, asked: &Address, input: &OscInput) -> Option<String> {
+    let (Address::Cue { cue: by, verb }, OscInput::Here(here)) = (asked, input) else {
+        return None;
+    };
+    match &here.address {
+        Address::Cue {
+            cue: CueRef::Id(cue),
+            ..
+        } if here.asks_live() && !matches!(by, CueRef::Number(_) | CueRef::Id(_)) => {
+            Some(target_path(show, Target::Cue(*cue), *verb))
+        }
+        _ => None,
+    }
+}
+
 /// A cue list answers for its name and number only, and a cart for its grid too; any other verb
 /// skips it, so `/cue/*/start` does not start lists and `/cue/*/armed` is not full of errors.
 fn list_verb(
@@ -2712,7 +2823,14 @@ fn cue_verb(
     }
     match verb {
         Verb::Toggle(_) => bad(out),
-        Verb::Step { field, up, by } => match step_asked(field, by, args) {
+        Verb::Live(field) => live(show, cue, field, args, out),
+        Verb::Step {
+            field,
+            up,
+            by,
+            live,
+        } => match step_asked(field, by, args) {
+            Ok(asked) if live => live_step(show, cue, asked, up, out),
             Ok(asked) => step(show, cue, asked, up, keys, out),
             Err(why) => out.replies.push(Reply::error_for(why)),
         },
@@ -2906,7 +3024,12 @@ fn step(
     }
     if !show.knows_place() {
         let by = Some(Amount::of(by));
-        let verb = Verb::Step { field, up, by };
+        let verb = Verb::Step {
+            field,
+            up,
+            by,
+            live: false,
+        };
         return out.inputs.push(cue_here(cue, verb, Vec::new()));
     }
     let to = show.stepped(cue, field, if up { by } else { -by });
@@ -2918,6 +3041,77 @@ fn step(
     let arg = arg.filter(|arg| field != CueField::Rate || rate_arg(arg) == to);
     match arg {
         Some(arg) => cue_verb(show, cue, Verb::Field(field), &[arg], keys, out),
+        None => out.replies.push(Reply::error()),
+    }
+}
+
+/// Reads or sets `field` of `cue` for the moment. The OSC side's copy does not have what is heard, so the
+/// control loop does both.
+fn live(show: &dyn OscShow, cue: CueId, field: CueField, args: &[OscType], out: &mut Resolved) {
+    let known = (field.select(args)).and_then(|(field, args)| {
+        let now = show.live_value(cue, field)?;
+        Some((field, args, now))
+    });
+    let input = match known {
+        Some((_, [], now)) if show.knows_place() => return out.replies.push(Reply::ok(now)),
+        Some((field, [], _)) => Some(cue_here(cue, Verb::Live(field), Vec::new())),
+        Some((field, args, _)) => live_values(field, args).map(|values| {
+            if show.knows_place() {
+                OscInput::Live { cue, values }
+            } else {
+                cue_here(cue, Verb::Live(field), args.to_vec())
+            }
+        }),
+        None => None,
+    };
+    match input {
+        Some(input) => out.inputs.push(input),
+        None => out.replies.push(Reply::error()),
+    }
+}
+
+/// What a live write of `field` sets. Any finite number does: one past a limit goes to it.
+fn live_values(field: CueField, args: &[OscType]) -> Option<Vec<(LevelParam, f64)>> {
+    let params = super::writes::live_params(field)?;
+    if args.len() != params.len() {
+        return None;
+    }
+    let value = |(param, arg): (LevelParam, &OscType)| {
+        let silence = if param.is_gain() {
+            level_arg(arg)
+        } else {
+            None
+        };
+        let value = silence.or_else(|| number_arg(arg).filter(|v| v.is_finite()))?;
+        Some((param, value))
+    };
+    params.into_iter().zip(args).map(value).collect()
+}
+
+/// Moves `field` of `cue` for the moment, from what it is then. A limit holds it.
+fn live_step(
+    show: &dyn OscShow,
+    cue: CueId,
+    (field, by): (CueField, f64),
+    up: bool,
+    out: &mut Resolved,
+) {
+    if show.live_value(cue, field).is_none() {
+        return out.replies.push(Reply::error());
+    }
+    if !show.knows_place() {
+        let by = Some(Amount::of(by));
+        let verb = Verb::Step {
+            field,
+            up,
+            by,
+            live: true,
+        };
+        return out.inputs.push(cue_here(cue, verb, Vec::new()));
+    }
+    let to = show.live_stepped(cue, field, if up { by } else { -by });
+    match to.and_then(|to| live_values(field, &[OscType::Double(to)])) {
+        Some(values) => out.inputs.push(OscInput::Live { cue, values }),
         None => out.replies.push(Reply::error()),
     }
 }

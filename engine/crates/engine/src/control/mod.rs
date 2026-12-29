@@ -678,6 +678,8 @@ struct Engine {
     by_console: bool,
     /// The time edits and saves over OSC took of late.
     osc_work: osc_words::Work,
+    /// The same for reads of live values, of which another right makes a flood.
+    osc_reads: osc_words::Work,
     /// The people at other computers, joined to the shows shared here.
     guests: guests::Guests,
 }
@@ -1139,6 +1141,7 @@ impl Control {
             quitting: false,
             by_console: false,
             osc_work: osc_words::Work::default(),
+            osc_reads: osc_words::Work::default(),
             guests,
         };
         if let Some(e) = writer_error {

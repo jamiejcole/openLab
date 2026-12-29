@@ -6,8 +6,8 @@
 use openlab_core::protocol::WireCueState;
 use openlab_core::{
     ContinueMode, Crosspoint, Cue, CueId, CueKind, CueLevels, CueListId, CueOutput, CueProperty,
-    FillStyle, LevelLimits, MAX_CHANNELS, MAX_CUE_OUTPUTS, NetworkFadeType, NetworkNumberType,
-    NetworkSend, PlayCount, SILENCE_DB, TargetType, Workspace,
+    FillStyle, LevelLimits, LevelParam, MAX_CHANNELS, MAX_CUE_OUTPUTS, NetworkFadeType,
+    NetworkNumberType, NetworkSend, PictureParam, PlayCount, SILENCE_DB, TargetType, Workspace,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -146,6 +146,142 @@ pub fn rows(ws: &Workspace, kind: &CueKind, inputs: usize) -> Option<Vec<Vec<f64
         }
     }
     Some(rows)
+}
+
+/// How many rows after the main one the levels of `cue` have; `file`: the channels of its file, where they are
+/// known.
+pub fn inputs_of(cue: &Cue, file: Option<u16>) -> Option<usize> {
+    let levels = cue.kind.levels()?;
+    let mic = match &cue.kind {
+        CueKind::Mic { channels, .. } => u32::from(*channels),
+        _ => 0,
+    };
+    let routed = levels.crosspoints.iter().map(|c| c.input + 1).max();
+    let rows = (levels.input_db.len() as u32)
+        .max(file.map_or(0, u32::from))
+        .max(routed.unwrap_or(0))
+        .max(mic)
+        .min(MAX_CHANNELS);
+    Some(rows as usize)
+}
+
+/// The level at `input` and `output` as the cue engine calls it.
+pub fn level_param((input, output): (u8, u8)) -> LevelParam {
+    let own = |number: u8| u32::from(number).checked_sub(1);
+    match (own(input), own(output)) {
+        (None, None) => LevelParam::Master,
+        (None, Some(output)) => LevelParam::Output(output),
+        (Some(input), None) => LevelParam::Input(input),
+        (Some(input), Some(output)) => LevelParam::Crosspoint { input, output },
+    }
+}
+
+/// What a live write of `field` sets, a value of the message for each. `None`: it only reads, or has none.
+pub fn live_params(field: CueField) -> Option<Vec<LevelParam>> {
+    use PictureParam as P;
+    let pictures = |params: &[P]| params.iter().copied().map(LevelParam::Picture).collect();
+    Some(match field {
+        CueField::Level(Some(place)) => vec![level_param(place)],
+        CueField::SliderLevel(Some(output)) => vec![level_param((0, output))],
+        CueField::Opacity => pictures(&[P::Opacity]),
+        CueField::Translation => pictures(&[P::TranslationX, P::TranslationY]),
+        CueField::TranslationX => pictures(&[P::TranslationX]),
+        CueField::TranslationY => pictures(&[P::TranslationY]),
+        CueField::Scale => pictures(&[P::ScaleX, P::ScaleY]),
+        CueField::ScaleX => pictures(&[P::ScaleX]),
+        CueField::ScaleY => pictures(&[P::ScaleY]),
+        _ => return None,
+    })
+}
+
+/// The row and column of `param`, 0 the main ones; `None`: it is no level.
+fn place_of(param: LevelParam) -> Option<(usize, usize)> {
+    let after = |n: u32| usize::try_from(n).ok()?.checked_add(1);
+    Some(match param {
+        LevelParam::Master => (0, 0),
+        LevelParam::Output(output) => (0, after(output)?),
+        LevelParam::Input(input) => (after(input)?, 0),
+        LevelParam::Crosspoint { input, output } => (after(input)?, after(output)?),
+        _ => return None,
+    })
+}
+
+/// [`OscShow::live_value`](super::OscShow::live_value): the saved value with those of `live` (levels in
+/// linear gain) over it. `file` as for [`inputs_of`].
+pub fn live_value(
+    ws: &Workspace,
+    cue: &Cue,
+    field: CueField,
+    live: &[(LevelParam, f32)],
+    file: Option<u16>,
+) -> Option<Value> {
+    let over = |mut rows: Vec<Vec<f64>>| {
+        for (param, gain) in live {
+            let at = place_of(*param).and_then(|(row, at)| rows.get_mut(row)?.get_mut(at));
+            if let Some(at) = at {
+                *at = shown_db(*gain);
+            }
+        }
+        rows
+    };
+    let one = |place: (u8, u8)| {
+        let saved = level(ws, &cue.kind, place)?;
+        let param = level_param(place);
+        let now = live.iter().find(|(p, _)| *p == param);
+        Some(json!(now.map_or(saved, |(_, gain)| shown_db(*gain))))
+    };
+    match field {
+        CueField::Level(Some(place)) => one(place),
+        CueField::SliderLevel(Some(output)) => one((0, output)),
+        CueField::SliderLevels => Some(json!(over(rows(ws, &cue.kind, 0)?).first()?)),
+        CueField::Levels => Some(json!(over(rows(ws, &cue.kind, inputs_of(cue, file)?)?))),
+        _ => {
+            let now = |param: &LevelParam| live.iter().find(|(p, _)| p == param);
+            let shown = |value: f32| value.to_string().parse::<f64>().ok();
+            // The saved value of one, or of a pair in the order of its two.
+            let mut saved = value(ws, cue, field)?;
+            for (n, param) in live_params(field)?.iter().enumerate() {
+                let Some(now) = now(param).and_then(|(_, value)| shown(*value)) else {
+                    continue;
+                };
+                match saved.get_mut(n) {
+                    Some(side) => *side = json!(now),
+                    None => saved = json!(now),
+                }
+            }
+            Some(saved)
+        }
+    }
+}
+
+/// A linear gain in dB, to the ten thousandth: past that a 32-bit gain has nothing to say, and a level set to
+/// -20 reads as -20.
+fn shown_db(gain: f32) -> f64 {
+    if gain <= 0.0 {
+        return SILENCE_DB;
+    }
+    let db = 20.0 * f64::from(gain).log10();
+    ((db * 1e4).round() / 1e4 + 0.0).max(SILENCE_DB)
+}
+
+/// [`OscShow::live_stepped`](super::OscShow::live_stepped) from `now`. A step up from silence counts as for
+/// [`level_stepped`]; no limit refuses.
+pub fn live_stepped(ws: &Workspace, field: CueField, now: &Value, by: f64) -> Option<f64> {
+    let now = now.as_f64()?;
+    match field {
+        CueField::Level(_) | CueField::SliderLevel(_) => {
+            let limits = ws.settings.limits();
+            let floor = limits.min_db.max(SILENCE_DB);
+            if by == 0.0 || by < 0.0 && now <= floor {
+                return Some(now);
+            }
+            Some(limits.apply(tidy(now.max(floor) + by)))
+        }
+        _ => match live_params(field)?.as_slice() {
+            [LevelParam::Picture(param)] => Some(PictureParam::clamp(*param, tidy(now + by))),
+            _ => None,
+        },
+    }
 }
 
 /// The row or column after the main one that `number` is.

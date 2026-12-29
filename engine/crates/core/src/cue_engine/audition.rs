@@ -452,6 +452,7 @@ impl CueEngine {
             | Input::Resume { cue }
             | Input::Reset { cue }
             | Input::PanicCueInBatch { cue }
+            | Input::SetLive { cue, .. }
                 if side.is_some_and(|a| a.holds(cue, ws)) =>
             {
                 (input.clone(), input)
@@ -514,6 +515,7 @@ impl CueEngine {
             | Input::PanicCue { .. }
             | Input::PanicCueInBatch { .. }
             | Input::RevertFade { .. }
+            | Input::SetLive { .. }
             | Input::PlayheadNext { .. }
             | Input::PlayheadPrevious { .. }
             | Input::PlayheadSequence { .. }

@@ -567,6 +567,11 @@ impl PlanChecks {
         self.sent.get(&cue)?.file
     }
 
+    /// How many channels the cue's file has, as clients were last told.
+    pub fn file_channels(&self, cue: CueId) -> Option<u16> {
+        self.sent.get(&cue)?.channels
+    }
+
     /// The media lengths clients were last told, by cue id (the snapshot's `media_durations`).
     pub fn media_durations(&self) -> Vec<Arc<CueMediaDuration>> {
         self.sent.values().cloned().collect()

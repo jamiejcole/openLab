@@ -71,8 +71,15 @@ impl CueEngine {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
         let before = self.state(cue);
+        let mut aim = None;
         if let Some(old) = self.slots.remove(&cue) {
             release(cue, &old, false, cx);
+            // Loaded again, to another time as well, it keeps its live values.
+            if let Slot::Loaded(old) = old
+                && !old.live().is_empty()
+            {
+                aim = old.aim;
+            }
         }
         let run = self.new_run();
         let voice = self.is_armed(model);
@@ -89,7 +96,7 @@ impl CueEngine {
                 pre_wait_total: pre_wait,
                 voice,
                 seek: Some(position),
-                aim: None,
+                aim,
             }),
         );
         self.report(cue, before, cx.now, cx);
