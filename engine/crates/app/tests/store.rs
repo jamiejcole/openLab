@@ -13,6 +13,7 @@ mod common;
 
 use common::{cue, cue_id};
 use openlab_app::cues;
+use openlab_app::paste;
 use openlab_app::rows::Rows;
 use openlab_app::store::{Applied, Store};
 use openlab_app::ui::actions::Action;
@@ -895,4 +896,43 @@ fn a_refusal_is_past_once_what_is_wrong_lets_the_cue_play() {
     assert_eq!(held.state(cue).state, WireCueState::Broken);
     assert!(rows(&held).contains("Timeline group"));
     assert_eq!(rows(&held).lines().count(), 1);
+}
+
+#[test]
+fn a_pasted_group_mode_takes_the_crossfade_with_it() {
+    let crossfade = PlaylistCrossfade {
+        on: true,
+        duration: 5.0,
+        ..PlaylistCrossfade::default()
+    };
+    let group = |n: u128, mode, crossfade: &PlaylistCrossfade| {
+        cue(
+            n,
+            CueKind::Group {
+                mode,
+                crossfade: Box::new(crossfade.clone()),
+                children: Vec::new(),
+            },
+        )
+    };
+    let mode = GroupMode::Playlist {
+        loop_: true,
+        shuffle: false,
+    };
+    let source = group(10, mode, &crossfade);
+    let target = group(11, GroupMode::Timeline, &PlaylistCrossfade::default());
+    let store = store(&workspace());
+    let set = |property| Command::SetCueProperty {
+        id: cue_id(11),
+        property,
+    };
+    assert_eq!(
+        paste::command(&store, &[paste::Prop::GroupMode], &source, &[&target]),
+        Some(Command::Transaction {
+            commands: vec![
+                set(CueProperty::GroupMode { value: mode }),
+                set(CueProperty::Crossfade { value: crossfade }),
+            ],
+        })
+    );
 }
