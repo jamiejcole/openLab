@@ -7,7 +7,7 @@ use openlab_core::protocol::WireCueState;
 use openlab_core::{
     ContinueMode, Crosspoint, Cue, CueId, CueKind, CueLevels, CueListId, CueOutput, CueProperty,
     FillStyle, LevelLimits, LevelParam, MAX_CHANNELS, MAX_CUE_OUTPUTS, NetworkFadeType,
-    NetworkNumberType, NetworkSend, PlayCount, SILENCE_DB, TargetType, Workspace,
+    NetworkNumberType, NetworkSend, PictureParam, PlayCount, SILENCE_DB, TargetType, Workspace,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -176,6 +176,24 @@ pub fn level_param((input, output): (u8, u8)) -> LevelParam {
     }
 }
 
+/// What a live write of `field` sets, a value of the message for each. `None`: it only reads, or has none.
+pub fn live_params(field: CueField) -> Option<Vec<LevelParam>> {
+    use PictureParam as P;
+    let pictures = |params: &[P]| params.iter().copied().map(LevelParam::Picture).collect();
+    Some(match field {
+        CueField::Level(Some(place)) => vec![level_param(place)],
+        CueField::SliderLevel(Some(output)) => vec![level_param((0, output))],
+        CueField::Opacity => pictures(&[P::Opacity]),
+        CueField::Translation => pictures(&[P::TranslationX, P::TranslationY]),
+        CueField::TranslationX => pictures(&[P::TranslationX]),
+        CueField::TranslationY => pictures(&[P::TranslationY]),
+        CueField::Scale => pictures(&[P::ScaleX, P::ScaleY]),
+        CueField::ScaleX => pictures(&[P::ScaleX]),
+        CueField::ScaleY => pictures(&[P::ScaleY]),
+        _ => return None,
+    })
+}
+
 /// The row and column of `param`, 0 the main ones; `None`: it is no level.
 fn place_of(param: LevelParam) -> Option<(usize, usize)> {
     let after = |n: u32| usize::try_from(n).ok()?.checked_add(1);
@@ -217,7 +235,22 @@ pub fn live_value(
         CueField::SliderLevel(Some(output)) => one((0, output)),
         CueField::SliderLevels => Some(json!(over(rows(ws, &cue.kind, 0)?).first()?)),
         CueField::Levels => Some(json!(over(rows(ws, &cue.kind, inputs_of(cue, file)?)?))),
-        _ => None,
+        _ => {
+            let now = |param: &LevelParam| live.iter().find(|(p, _)| p == param);
+            let shown = |value: f32| value.to_string().parse::<f64>().ok();
+            // The saved value of one, or of a pair in the order of its two.
+            let mut saved = value(ws, cue, field)?;
+            for (n, param) in live_params(field)?.iter().enumerate() {
+                let Some(now) = now(param).and_then(|(_, value)| shown(*value)) else {
+                    continue;
+                };
+                match saved.get_mut(n) {
+                    Some(side) => *side = json!(now),
+                    None => saved = json!(now),
+                }
+            }
+            Some(saved)
+        }
     }
 }
 
@@ -244,7 +277,10 @@ pub fn live_stepped(ws: &Workspace, field: CueField, now: &Value, by: f64) -> Op
             }
             Some(limits.apply(tidy(now.max(floor) + by)))
         }
-        _ => None,
+        _ => match live_params(field)?.as_slice() {
+            [LevelParam::Picture(param)] => Some(PictureParam::clamp(*param, tidy(now + by))),
+            _ => None,
+        },
     }
 }
 

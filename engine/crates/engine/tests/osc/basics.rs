@@ -6146,6 +6146,8 @@ fn a_live_value_is_the_control_loops_and_no_command() {
         ("/cue/2.5/level/0/1/live", vec![OscType::Int(-7)]),
         ("/cue/1/level/0/1/live/+", vec![OscType::Int(1)]),
         ("/cue/1/preWait/live", vec![]),
+        ("/cue/1/rate/live", vec![OscType::Int(1)]),
+        ("/cue/1/translation/live", vec![OscType::Int(1)]),
         ("/cue/1/preWait/+/live", vec![OscType::Int(1)]),
         ("/cue/1/level/0/1/live", vec![OscType::Float(f32::INFINITY)]),
     ] {

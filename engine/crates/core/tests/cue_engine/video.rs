@@ -654,6 +654,60 @@ fn an_edit_taking_one_picture_value_over_leaves_the_others_fading_on() {
     assert_eq!(rig.level(1, OPACITY, 4000), Some(0.8), "the edit holds");
 }
 
+/// A live opacity takes a Fade's over in the same way, within what an opacity may be. What else the Fade
+/// moved goes on, and is told as it is seen meanwhile. Before the start it waits, but for an edit of it.
+#[test]
+fn a_live_picture_value_takes_a_fade_over_and_waits_for_a_start() {
+    let fade = picture_fade(2, 1, 4.0, FadeCurve::Linear, FadeMode::Absolute, |g| {
+        g.fade_opacity = true;
+        g.opacity = 0.0;
+        g.fade_translation = true;
+        g.translation = Pair { x: 400.0, y: 0.0 };
+    });
+    let other = video_on(3, Some(stage_id(1)));
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade, other]);
+    let live = |cue, param, value| Input::SetLive {
+        cue: id(cue),
+        values: vec![(param, value)],
+    };
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.at(1000, live(1, OPACITY, 7.0));
+    assert_eq!(rig.state(2), CueState::Idle, "the Fade is over");
+    assert_eq!(rig.state(1), CueState::Running, "the target plays on");
+    assert_eq!(rig.level(1, OPACITY, 4000), Some(1.0));
+    let now = rig.engine.live_values(id(1), 2000);
+    assert!(now.contains(&(TX, 200.0)), "still on its way: {now:?}");
+    let turn = LevelParam::Picture(PictureParam::Rotation);
+    let turned = rig.at(1100, live(1, turn, 90.0));
+    assert!(turned.is_empty(), "{turned:?}");
+
+    let load = Input::Load {
+        cue: id(3),
+        time: 0.0,
+    };
+    rig.at(5000, load);
+    rig.at(5000, live(3, OPACITY, 0.25));
+    rig.at(5000, live(3, TX, 30.0));
+    if let CueKind::Video { geometry, .. } = &mut rig.find_mut(3).kind {
+        geometry.translation.x = 10.0;
+    }
+    rig.engine.model_changed();
+    let went: Vec<_> = (rig.start(5100, 3).iter())
+        .filter_map(|a| match a {
+            Action::Ramp {
+                param,
+                gain,
+                at,
+                frames,
+                ..
+            } => Some((*param, *gain, *at, *frames)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(went, vec![(OPACITY, 0.25, 5100, 0)]);
+}
+
 /// A Fade of 4 s (4000 samples) in Path mode on cue 1 along `points`.
 fn path_fade(
     n: u128,

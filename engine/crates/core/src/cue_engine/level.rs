@@ -66,7 +66,7 @@ impl LevelParam {
 
     /// Whether it is a gain of the mixer's: within the volume limits, and never changed in one
     /// step.
-    pub(super) fn is_gain(self) -> bool {
+    pub fn is_gain(self) -> bool {
         !matches!(self, Self::Picture(_) | Self::Rate | Self::Effect { .. })
     }
 

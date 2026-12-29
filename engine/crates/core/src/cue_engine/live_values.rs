@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Live values: a level set on a cue as it plays and kept nowhere but in its run
+//! Live values: a level or a value of its picture set on a cue as it plays, kept nowhere but in its run
 //! (`Input::SetLive`), as an OSC remote rides a fader without editing the show. It is held as a level no
 //! Fade owns, over the edit ramp: a pause and a loop keep it, a later Fade starts from it, an edit of
 //! the same saved value takes it over, and the run's end is its end.
@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::cue::{Cue, CueKind, LevelLimits, MAX_CHANNELS};
 use crate::fade_curve::RampCurve;
 use crate::model::{CueId, Workspace};
-use crate::video_geometry::Turn;
+use crate::video_geometry::{PictureParam, Turn};
 
 use super::level::{self, Level, LevelParam};
 use super::run::{Run, Slot, Voice};
@@ -51,15 +51,18 @@ fn saved(cue: &CueKind, param: LevelParam, outputs: usize) -> Option<f32> {
     }
 }
 
-/// `value` as a live value of `param`: a level, given in dB, as a gain within the workspace's limits.
-/// `None`: it is none.
+/// `value` as a live value of `param`: a level, given in dB, as a gain within the workspace's limits, one of
+/// the picture within its own. `None`: it is none.
 fn within(param: LevelParam, value: f64, limits: LevelLimits) -> Option<f32> {
     if !value.is_finite() {
         return None;
     }
-    param
-        .is_gain()
-        .then(|| level::db_to_gain(limits.apply(value)))
+    match param {
+        // Only a turn a Fade makes: a picture has no angle of its own.
+        LevelParam::Picture(PictureParam::Rotation) => None,
+        LevelParam::Picture(p) => Some(p.clamp(value) as f32),
+        _ => (param.is_gain()).then(|| level::db_to_gain(limits.apply(value))),
+    }
 }
 
 /// What of a playing cue a [`hold`] needs.
@@ -243,21 +246,23 @@ impl CueEngine {
 
     /// The values `cue` has now that are not the model's, set live or by a Fade, as of sample `at`: levels
     /// in linear gain. One that is on its way over the edit ramp counts as there, so that a step counted
-    /// from it does not begin midway. What waits for the cue's start is among them. In the show, or, for
-    /// a cue that only auditions, in its audition.
+    /// from it does not begin midway; one whose Fade was taken over may be on a longer way. What waits for
+    /// the cue's start is among them. In the show, or, for a cue that only auditions, in its audition.
     pub fn live_values(&self, cue: CueId, at: SampleTime) -> Vec<(LevelParam, f32)> {
         if self.shows_audition(cue)
             && let Some(side) = self.awake()
         {
             return side.live_values(cue, at);
         }
+        let edit = level::edit_frames(self.config.sample_rate().get());
         let waits = |waiting: &Waiting| waiting.iter().map(|(p, v)| (*p, v.to)).collect();
         match self.slots.get(&cue) {
             Some(Slot::Loaded(loaded)) => waits(loaded.live()),
             Some(Slot::Active(run)) if !run.waiting.is_empty() => waits(&run.waiting),
             Some(Slot::Active(run)) => (run.levels.iter())
                 .map(|(param, l)| {
-                    let value = if l.owner.is_none() { l.to } else { l.value(at) };
+                    let set = l.owner.is_none() && l.frames <= edit;
+                    let value = if set { l.to } else { l.value(at) };
                     (*param, value)
                 })
                 .collect(),

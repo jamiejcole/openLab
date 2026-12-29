@@ -171,7 +171,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/active/{verb}` | as the verb | every running cue: a read answers per cue, a write or action reaches each (Q359) |
 | any other address | none | `error` (`unknown_address`). A cue has no OSC address of its own (QLab 5 starts a cue by number or id); an `osc` key in an older show's triggers is ignored |
 
-Not implemented: Fade cues' levels, slices, `/live` of anything but levels (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
+Not implemented: Fade cues' levels, slices, `/live` of anything but levels, opacity, translation and scale (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
 
 - A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, at once; an edit the engine refuses later gets its `error` then (`tell_refused`).
 - A refused change to a cue's property is counted (`writes_refused`) and named in the 10 s problems warning; refused reads are not, as a remote polls words openLab lacks.
@@ -181,7 +181,7 @@ Not implemented: Fade cues' levels, slices, `/live` of anything but levels (a Lo
 - Update `docs/osc.md` with any address or user-visible OSC behaviour change.
 
 ### Live values (`/live` last)
-- `Verb::Live(field)` and `Verb::Step { live: true }`; `CueField::is_live` lists the fields. `verb_of` takes the last part off first, so `/live/+` is unknown; `colorName/live` is a plain read of its own.
+- `Verb::Live(field)` and `Verb::Step { live: true }`; `CueField::is_live` lists the fields, `writes::live_params` what each sets. `verb_of` takes the last part off first, so `/live/+` is unknown; `colorName/live` is a plain read of its own.
 - **Only the control loop knows them**: reads and writes go there as `Here` with the cue's id, one for each cue of a pattern. The copy only says whether the cue has the value (`OscShow::live_value`). `Standing` answers from `CueEngine::live_values` over the saved value.
 - **A write is `Input::SetLive`** (skill `cue-engine`, `fade-levels.md`), never a `Command`: no history, unsaved mark or broadcast. Show Mode allows it. What the cue engine has no run for, it drops: `ok`.
 - Any finite number is taken and held at the limit (`writes::live_stepped`, and the cue engine again).

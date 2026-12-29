@@ -957,7 +957,17 @@ impl CueField {
     fn is_live(self) -> bool {
         matches!(
             self,
-            Self::Level(_) | Self::Levels | Self::SliderLevel(_) | Self::SliderLevels
+            Self::Level(_)
+                | Self::Levels
+                | Self::SliderLevel(_)
+                | Self::SliderLevels
+                | Self::Opacity
+                | Self::Translation
+                | Self::TranslationX
+                | Self::TranslationY
+                | Self::Scale
+                | Self::ScaleX
+                | Self::ScaleY
         )
     }
 
@@ -1570,6 +1580,13 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Live(CueField::Levels),
     Verb::Live(CueField::SliderLevel(None)),
     Verb::Live(CueField::SliderLevels),
+    Verb::Live(CueField::Opacity),
+    Verb::Live(CueField::Translation),
+    Verb::Live(CueField::TranslationX),
+    Verb::Live(CueField::TranslationY),
+    Verb::Live(CueField::Scale),
+    Verb::Live(CueField::ScaleX),
+    Verb::Live(CueField::ScaleY),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -1661,10 +1678,10 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
 /// - Edit: writing any other cue property (name, number, pre-wait, post-wait, duration, armed,
 ///   flagged), `/toggle`, `/+` and `/-` included, `/select`, and what edits, saves or switches the show
 ///   ([`ShowWord`]).
-/// - Control: a value for the moment alone (`/live`), transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/panicInTime`, `/pause`, `/resume`,
-///   `/reset`, the cue verbs `start` ... `auditionPreview`), every move of a playhead or to another
-///   active list, and an address nothing answers to (a peer
-///   without Control is told `denied` for it, as for any transport).
+/// - Control: a value for the moment alone (`/live`), transport (`/go`, `/stop`, `/hardStop`, `/panic`,
+///   `/panicInTime`, `/pause`, `/resume`, `/reset`, the cue verbs `start` ... `auditionPreview`), every
+///   move of a playhead or to another active list, and an address nothing answers to (a peer without
+///   Control is told `denied` for it, as for any transport).
 ///
 /// [`is_allowed`] is what judges a message: one address may be sent with either of two rights.
 pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
@@ -3056,14 +3073,20 @@ fn live(show: &dyn OscShow, cue: CueId, field: CueField, args: &[OscType], out: 
 
 /// What a live write of `field` sets. Any finite number does: one past a limit goes to it.
 fn live_values(field: CueField, args: &[OscType]) -> Option<Vec<(LevelParam, f64)>> {
-    let [arg] = args else { return None };
-    let place = match field {
-        CueField::Level(Some(place)) => place,
-        CueField::SliderLevel(Some(output)) => (0, output),
-        _ => return None,
+    let params = super::writes::live_params(field)?;
+    if args.len() != params.len() {
+        return None;
+    }
+    let value = |(param, arg): (LevelParam, &OscType)| {
+        let silence = if param.is_gain() {
+            level_arg(arg)
+        } else {
+            None
+        };
+        let value = silence.or_else(|| number_arg(arg).filter(|v| v.is_finite()))?;
+        Some((param, value))
     };
-    let db = level_arg(arg).or_else(|| number_arg(arg).filter(|db| db.is_finite()))?;
-    Some(vec![(super::writes::level_param(place), db)])
+    params.into_iter().zip(args).map(value).collect()
 }
 
 /// Moves `field` of `cue` for the moment, from what it is then. A limit holds it.

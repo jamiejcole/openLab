@@ -35,10 +35,10 @@ format may change between releases, and openLab is not yet meant for production 
 - An OSC remote can move a cue's number, time or level by a step from what it is now: `/cue/5/level/0/0/+/3`, or
   `/cue/5/preWait/- 0.5`; a list of choices goes round (`docs/osc.md`, Steps). A custom address called like one of these
   is removed as above.
-- An OSC remote can ride a cue's levels without editing the show: with `/live` last, as in `/cue/5/level/0/0/live -12` or
-  `/cue/5/level/0/0/+/live 3`, the cue that plays follows at once, nothing is saved or undone, and its next start is as
-  saved. It needs only the Control right and works in Show Mode; a read gives what is heard (`docs/osc.md`, Live
-  values). A custom address called like one of these is removed as above.
+- An OSC remote can ride a cue's levels, opacity, translation and scale without editing the show: with `/live` last, as
+  in `/cue/5/level/0/0/live -12` or `/cue/5/level/0/0/+/live 3`, the cue that plays follows at once, nothing is saved
+  or undone, and its next start is as saved. It needs only the Control right and works in Show Mode; a read gives what
+  is heard or seen (`docs/osc.md`, Live values). A custom address called like one of these is removed as above.
 - An OSC remote can edit and save the workspace: `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo`,
   `/redo` and `/save`, and read and switch Show Mode with `/showMode` and `/toggleEditShowMode` (`docs/osc.md`). All need
   the Edit right, and those that add, move, delete or number cues, undo and redo are refused in Show Mode. What is half typed in the app as a remote turns Show
