@@ -762,6 +762,7 @@ fn a_cue_marked_for_its_continue_starts_on_time_and_an_audition_makes_up_for_not
         c
     };
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: openlab_core::GroupMode::Timeline,
         children: vec![child(1, 0), child(2, 30)],
     };

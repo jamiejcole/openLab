@@ -829,7 +829,14 @@ fn a_go_of_hundreds_of_network_cues_loses_none_and_a_dead_desk_holds_up_no_other
         })
         .collect();
     let mode = GroupMode::Timeline;
-    let mut ws = workspace(vec![cue(5000, CueKind::Group { mode, children })]);
+    let mut ws = workspace(vec![cue(
+        5000,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )]);
     let desk = patch("127.0.0.1", 9000, NetworkProtocol::Udp);
     let mut dead = patch("127.0.0.1", DEAD, NetworkProtocol::Udp);
     dead.id = dead_id;

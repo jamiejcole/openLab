@@ -2238,6 +2238,7 @@ async fn osc_thump_and_short_lists() {
         cue(
             n,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: openlab_core::GroupMode::Timeline,
                 children,
             },
@@ -3054,6 +3055,7 @@ async fn a_listener_is_told_of_a_go() {
 async fn a_listener_is_told_what_a_go_leads_to() {
     let long = wav(&dc(16_000, 0.25));
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: openlab_core::GroupMode::Timeline,
         children: vec![audio(11, &long, 0)],
     };
@@ -3394,6 +3396,7 @@ async fn a_dead_listener_never_holds_a_go() {
         .chain([audio(2, &long, 0)])
         .collect();
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: openlab_core::GroupMode::Timeline,
         children,
     };
@@ -3486,6 +3489,7 @@ async fn an_event_that_is_too_long_for_now_is_left_out_whole() {
         })
         .collect();
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: openlab_core::GroupMode::Timeline,
         children,
     };

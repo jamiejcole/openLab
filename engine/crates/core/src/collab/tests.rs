@@ -412,6 +412,7 @@ fn a_guest_names_files_only_inside_the_show_folder_in_every_command() {
     let group = |child: Cue| {
         let mut group = audio(20, "x.wav");
         group.kind = CueKind::Group {
+            crossfade: Default::default(),
             mode: crate::GroupMode::Timeline,
             children: vec![child],
         };
@@ -556,6 +557,7 @@ fn no_message_tells_a_guest_a_path_or_a_passcode() {
         .insert("audio".into(), audio(30, file.as_str()));
     let mut group = audio(31, "x.wav");
     group.kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: crate::GroupMode::Timeline,
         children: vec![audio(32, file.as_str())],
     };

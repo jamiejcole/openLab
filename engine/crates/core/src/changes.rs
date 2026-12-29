@@ -862,7 +862,11 @@ mod tests {
     fn group(n: usize, children: Vec<Cue>) -> Cue {
         let mode = GroupMode::Timeline;
         Cue {
-            kind: CueKind::Group { mode, children },
+            kind: CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
             ..cue(n)
         }
     }

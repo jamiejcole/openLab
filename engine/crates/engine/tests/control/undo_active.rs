@@ -187,6 +187,7 @@ fn undo_of_adding_a_group_stops_its_running_child() {
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![audio(1, &path, 0)],
         },

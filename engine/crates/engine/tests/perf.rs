@@ -128,7 +128,14 @@ fn scaled_workspace(k: u128) -> openlab_core::Workspace {
         } else {
             GroupMode::StartFirstAndEnter
         };
-        cues.push(cue(take(), CueKind::Group { mode, children }));
+        cues.push(cue(
+            take(),
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        ));
     }
     for _ in 0..top_audio {
         let n = take();
@@ -819,7 +826,14 @@ fn many_cues_budget(gates: &mut Gates) {
     for grouped in [false, true] {
         let held = if grouped {
             let (mode, children) = (GroupMode::Timeline, waits.clone());
-            vec![cue(900_100, CueKind::Group { mode, children })]
+            vec![cue(
+                900_100,
+                CueKind::Group {
+                    crossfade: Default::default(),
+                    mode,
+                    children,
+                },
+            )]
         } else {
             waits.clone()
         };
@@ -858,7 +872,14 @@ fn many_cues_budget(gates: &mut Gates) {
             cues.push(cue(900_010, CueKind::Start { target: first }));
             let pair = [900_201, 900_202].map(|n| cue(n, CueKind::Memo));
             let (mode, children) = (GroupMode::Timeline, pair.to_vec());
-            cues.push(cue(900_200, CueKind::Group { mode, children }));
+            cues.push(cue(
+                900_200,
+                CueKind::Group {
+                    crossfade: Default::default(),
+                    mode,
+                    children,
+                },
+            ));
             ws.cue_lists[0].cues.splice(0..0, cues);
             let mut s = show(ws);
             let what = format!("10,000 run, grouped {grouped}, cycle of {name}");
@@ -892,7 +913,14 @@ fn many_cues_budget(gates: &mut Gates) {
             let children = (0..size)
                 .map(|i| cue(1_000_000 + g * size + i, CueKind::Wait { duration: 9999.0 }));
             let (mode, children) = (GroupMode::Timeline, children.collect());
-            cue(920_000 + g, CueKind::Group { mode, children })
+            cue(
+                920_000 + g,
+                CueKind::Group {
+                    crossfade: Default::default(),
+                    mode,
+                    children,
+                },
+            )
         });
         (second.id, second.cues) = (list, held.collect());
         ws.cue_lists.push(second);
@@ -929,7 +957,14 @@ fn many_cues_budget(gates: &mut Gates) {
         c
     });
     let (mode, children) = (GroupMode::Timeline, sounds.collect());
-    let all = cue(900_001, CueKind::Group { mode, children });
+    let all = cue(
+        900_001,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    );
     ws.cue_lists[0].cues.insert(0, all);
     let mut s = show(ws);
     wakes_within(gates, "1,000 sounds that duck the others in one GO", || {
@@ -943,7 +978,14 @@ fn many_cues_budget(gates: &mut Gates) {
     let tone = wav(&dc(48_000 * 20, 0.001));
     let mut ws = scaled_workspace(1);
     let children = (0..64).map(|i| audio(960_000 + i, &tone, 0)).collect();
-    let all = cue(900_001, CueKind::Group { mode, children });
+    let all = cue(
+        900_001,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    );
     let target = Some(all.id);
     let acts = [CueKind::Pause { target }, CueKind::Start { target }];
     let acts = (0..1_000).zip(acts.iter().cycle());
@@ -993,7 +1035,14 @@ fn many_cues_budget(gates: &mut Gates) {
     let target = Some(list.as_target());
     let stops = (0..2_000).map(|i| cue(910_000 + i, CueKind::Stop { target }));
     let (mode, children) = (GroupMode::Timeline, stops.collect());
-    let all = cue(900_001, CueKind::Group { mode, children });
+    let all = cue(
+        900_001,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    );
     ws.cue_lists[0].cues.insert(0, all);
     let mut s = show(ws);
     wakes_within(
@@ -2609,7 +2658,14 @@ fn started_shows(n: u128) -> Vec<(&'static str, openlab_core::Workspace)> {
     };
     let group = |mode, children| {
         workspace(vec![
-            cue(1, CueKind::Group { mode, children }),
+            cue(
+                1,
+                CueKind::Group {
+                    crossfade: Default::default(),
+                    mode,
+                    children,
+                },
+            ),
             cue(2, CueKind::Memo),
         ])
     };

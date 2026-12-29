@@ -561,6 +561,7 @@ fn an_edit_names_a_file_only_where_it_really_is_in_the_show_folder() {
         );
         // Nor hidden in the cues of a group, given as what another cue is.
         let value = CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![audio(9, Path::new("link.wav"), 0)],
         };
@@ -2111,6 +2112,7 @@ fn a_guests_panic_of_many_cues_is_one_press() {
     let mut child = audio(2, &path, 0);
     child.number = None;
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![child],
     };
@@ -4423,6 +4425,7 @@ fn a_second_go_for_a_group_a_cue_brought_back_and_one_held_off() {
     let group = cue(
         1,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::StartFirstAndEnter,
             children: vec![long(11), long(12)],
         },

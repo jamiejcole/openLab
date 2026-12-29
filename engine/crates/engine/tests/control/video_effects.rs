@@ -1434,7 +1434,14 @@ fn pictures_started_on_one_sample_lie_in_list_order() {
     let plain = PictureLook::default;
     let group = |children| {
         let mode = openlab_core::GroupMode::Timeline;
-        cue(10, CueKind::Group { mode, children })
+        cue(
+            10,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )
     };
     for how in ["standing by", "edited standing by", "read last"] {
         let late = file("png", b"a still");
@@ -1719,6 +1726,7 @@ fn a_movies_picture_is_where_its_sound_is_after_any_seeks_pauses_and_resumes() {
 #[test]
 fn a_playlists_preview_shows_its_text_cues_on_their_stage() {
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: openlab_core::GroupMode::Playlist {
             loop_: false,
             shuffle: false,
@@ -1761,7 +1769,14 @@ fn a_movie_paused_and_resumed_late_goes_on_with_its_sound() {
     second.kind.levels_mut().unwrap().crosspoints[0].output = 1;
     let group = |n, children| {
         let mode = GroupMode::Timeline;
-        cue(n, CueKind::Group { mode, children })
+        cue(
+            n,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )
     };
     let waits = (0..5_000).map(|n| cue(10_000 + n, CueKind::Wait { duration: 600.0 }));
     // Each moment: a crowd of cues is paused and resumed again and again, then the act on the movies.

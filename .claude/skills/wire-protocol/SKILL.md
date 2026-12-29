@@ -26,6 +26,8 @@ Core `collab.rs` decides what a guest, another computer that joined the show, ma
 - The joining engine filters what it gets with `guest_message` too and keeps a copy: a new `RuntimeChange` or field of `Snapshot` goes into `net/collab/copy.rs`.
 - `admit` returns `new_files`: whoever calls it must check each file's real path (`real_path_inside`), as a link in the show folder can lead out of it.
 
+`cue_state`'s `crossfade` (`out`) is a mark beside the state, as `tailing` is; a collaboration copy carries it (`net/collab/copy.rs`).
+
 ## Version rule
 - Error codes are for the client to act on, not to show: the app words each one itself (skill `mac-app`, `FailureText`). `show_file_too_new` is `open`/`open_recovery` of a file from a newer openLab; any other unloadable file is `bad_show_file`.
 - Unknown fields are ignored; unknown message types and nested variants are errors, but in the apps.

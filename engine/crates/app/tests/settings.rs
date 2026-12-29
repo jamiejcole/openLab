@@ -5500,6 +5500,7 @@ fn an_open_cue_marked_only_for_a_continue_in_it_still_starts() {
     let mut follows = common::cue(2, CueKind::Wait { duration: 30.0 });
     follows.continue_mode = openlab_core::ContinueMode::AutoFollow;
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: openlab_core::GroupMode::Timeline,
         children: vec![follows],
     };

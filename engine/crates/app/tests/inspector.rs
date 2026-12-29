@@ -6135,6 +6135,7 @@ fn s11_a_start_on_a_tile_and_one_in_a_group() {
     let show = Lists::new();
     let start = |n, name| acting(n, name, "start", EFFECTS.as_target());
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![start(2, "Inside")],
     };
@@ -6192,6 +6193,7 @@ fn p1_and_p2_a_stop_aimed_at_a_list() {
         acting(2, "Quiet", "stop", EFFECTS.as_target()),
     ];
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![wait_of(16, "Drops", 60.0)],
     };
@@ -6497,6 +6499,7 @@ fn p8_disarm_and_arm() {
 fn fading(show: Lists, mut acts: Vec<Cue>) -> Screen {
     let own = show.main();
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![show.sound(THUNDER, "Thunder", -6.0)],
     };

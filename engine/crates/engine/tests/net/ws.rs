@@ -754,6 +754,7 @@ async fn a_big_subtree_upsert_goes_through() {
             cue(
                 n,
                 CueKind::Group {
+                    crossfade: Default::default(),
                     mode: GroupMode::Timeline,
                     children: vec![],
                 },
@@ -763,6 +764,7 @@ async fn a_big_subtree_upsert_goes_through() {
     let group = cue(
         1,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children,
         },

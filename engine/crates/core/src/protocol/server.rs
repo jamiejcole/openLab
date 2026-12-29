@@ -7,8 +7,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::wire::{
-    CueMediaDuration, RuntimeChange, WireBrokenReason, WireCueState, WireProblem, WireResolution,
-    WireWarning,
+    CueMediaDuration, RuntimeChange, WireBrokenReason, WireCrossfade, WireCueState, WireProblem,
+    WireResolution, WireWarning,
 };
 use super::{
     DocId, MAX_SERVER_FRAME_BYTES, PROTOCOL_VERSION, ProtocolError, RequestId, decode, encode,
@@ -1480,6 +1480,9 @@ pub struct CueStateEntry {
     /// As in the `cue_state` runtime change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tailing: bool,
+    /// As in the `cue_state` runtime change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<WireCrossfade>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

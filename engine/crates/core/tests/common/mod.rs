@@ -262,6 +262,7 @@ pub fn patch(n: u128, outputs: usize) -> OutputPatch {
 
 pub fn group(children: Vec<Cue>) -> CueKind {
     CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children,
     }

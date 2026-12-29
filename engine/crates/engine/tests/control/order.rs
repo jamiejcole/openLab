@@ -169,11 +169,28 @@ fn the_show(file: &std::path::Path) -> Workspace {
     held.second_trigger_on_release = true;
     let mode = GroupMode::Timeline;
     let children = vec![lasting(11), lasting(12)];
-    let mut group = noted(cue(10, CueKind::Group { mode, children }), 10);
+    let mut group = noted(
+        cue(
+            10,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        ),
+        10,
+    );
     group.second_trigger = SecondTrigger::HardStopAndRestart;
     let mode = GroupMode::StartFirstAndEnter;
     let children = vec![lasting(21), lasting(22)];
-    let mut entered = cue(20, CueKind::Group { mode, children });
+    let mut entered = cue(
+        20,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    );
     entered.continue_mode = ContinueMode::AutoContinue;
     let aim = Some(other_list().as_target());
     let mut ws = workspace(vec![
@@ -1068,6 +1085,7 @@ fn edits() -> impl Strategy<Value = Command> {
             CueKind::Wait { duration: 9000.0 },
             CueKind::Memo,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![],
             },

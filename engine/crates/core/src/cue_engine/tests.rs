@@ -186,6 +186,7 @@ fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
         cue(
             2,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: crate::cue::GroupMode::Timeline,
                 children: vec![],
             },

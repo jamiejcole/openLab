@@ -1760,6 +1760,7 @@ impl Doc {
                 state: state.into(),
                 reason: engine.state_reason(cue, state).map(Into::into),
                 tailing: engine.is_tailing(cue),
+                crossfade: None,
             })
             .collect();
         let problems = self

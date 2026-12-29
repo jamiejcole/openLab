@@ -15,7 +15,14 @@ use openlab_core::*;
 use ContinueMode::{AutoContinue as AC, AutoFollow as AF, DoNotContinue as DNC};
 
 fn grp(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 const TIMELINE: GroupMode = GroupMode::Timeline;
@@ -2683,7 +2690,14 @@ fn sequence_steps_inside_groups_and_from_past_the_end() {
 
 fn a_playlist(n: u128, loop_: bool, children: Vec<Cue>) -> Cue {
     let mode = playlist(loop_, false);
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 /// The operator loads a playlist to a time, starts its first child on its own and then leaves that

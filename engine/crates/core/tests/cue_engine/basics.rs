@@ -1428,6 +1428,7 @@ fn an_edit_stops_the_cues_it_removes_or_turns_into_the_other_sort() {
     for c in rig.cues_mut().iter_mut() {
         if c.id == id(3) {
             c.kind = CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![],
             };

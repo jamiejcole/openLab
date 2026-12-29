@@ -438,7 +438,8 @@
     "cue_states": [
       {
         "cue": "00000000-0000-0000-0000-00000000000a",
-        "state": "running"
+        "state": "running",
+        "crossfade": "out"
       }
     ],
     "problems": [

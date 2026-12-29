@@ -404,6 +404,7 @@ fn a_playlist_reports_the_child_it_plays_next_as_it_moves_on_and_after_a_reset()
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: false,
                 shuffle: false,
@@ -719,6 +720,7 @@ fn unplayable_slices_follow_edits_moves_removals_and_undo() {
     let mut cues: Vec<_> = (1..=5).map(|n| audio(n, &path, 0)).collect();
     cues.push(openlab_core::Cue {
         kind: CueKind::Group {
+            crossfade: Default::default(),
             mode: openlab_core::GroupMode::Timeline,
             children: vec![audio(6, &path, 0), audio(7, &path, 0)],
         },

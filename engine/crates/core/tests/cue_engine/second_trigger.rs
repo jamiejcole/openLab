@@ -39,7 +39,14 @@ fn continuing(mut c: Cue, mode: ContinueMode, post: f64) -> Cue {
 }
 
 fn grp(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 fn playlist(loop_: bool) -> GroupMode {

@@ -984,6 +984,7 @@ impl CueEngine {
                         changed.push(cue);
                     }
                 }
+                self.judge_lengths(&changed, cx);
                 self.aim_again(&changed, cx);
             }
             Input::CuePassLengths { lengths } => {

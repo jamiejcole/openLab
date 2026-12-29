@@ -1113,6 +1113,8 @@ impl Store {
                 state,
                 reason,
                 tailing,
+                // Nothing draws the mark yet.
+                crossfade: _,
             } => {
                 set(&mut self.tailing, cue, tailing);
                 if !is_active(state) {

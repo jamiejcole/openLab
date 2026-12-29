@@ -343,6 +343,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 k
             }
             4 => CueKind::Group {
+                crossfade: Default::default(),
                 mode: group_mode(s.group_mode),
                 children: vec![],
             },
@@ -408,6 +409,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 effects: Default::default(),
             },
             _ => CueKind::Group {
+                crossfade: Default::default(),
                 mode: group_mode(s.group_mode),
                 children: vec![],
             },
@@ -2593,6 +2595,7 @@ impl Run {
         let mut playlists = Vec::new();
         each(&self.ws.cue_lists[0].cues, &mut |c| {
             if let CueKind::Group {
+                crossfade: _,
                 mode:
                     GroupMode::Playlist {
                         shuffle: false,
@@ -3308,8 +3311,11 @@ impl Run {
             }
             16 => {
                 // Model edit: reverse a group's children, or change its mode.
-                if let Some(CueKind::Group { mode, children }) =
-                    find_mut(&mut self.ws.cue_lists[0].cues, target).map(|c| &mut c.kind)
+                if let Some(CueKind::Group {
+                    crossfade: _,
+                    mode,
+                    children,
+                }) = find_mut(&mut self.ws.cue_lists[0].cues, target).map(|c| &mut c.kind)
                 {
                     if s.b.is_multiple_of(2) {
                         children.reverse();
@@ -5046,6 +5052,7 @@ fn aimed_lists(cues: &[Aimed]) -> Workspace {
             }
         } else if grouped {
             let around = CueKind::Group {
+                crossfade: Default::default(),
                 mode: group_mode(at),
                 children: vec![c],
             };
@@ -6178,6 +6185,7 @@ fn random_group_round_robin(armed: &[bool], steps: &[(u8, u8)], seed: u64) -> Ch
     let group = cue(
         1,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::StartRandom,
             children,
         },

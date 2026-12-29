@@ -91,6 +91,7 @@ fn every_edit_undo_and_redo_sends_exactly_one_model_changed() {
             cue: cue(
                 10,
                 CueKind::Group {
+                    crossfade: Default::default(),
                     mode: openlab_core::GroupMode::Timeline,
                     children: vec![cue(11, CueKind::Memo)],
                 },
@@ -378,6 +379,7 @@ fn a_random_walk_keeps_the_mirror_identical() {
                 let kind = if next(3) == 0 {
                     fresh += 1;
                     CueKind::Group {
+                        crossfade: Default::default(),
                         mode: openlab_core::GroupMode::Timeline,
                         children: vec![cue(fresh, CueKind::Memo)],
                     }

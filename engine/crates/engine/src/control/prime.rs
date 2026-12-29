@@ -416,6 +416,7 @@ mod tests {
                     let inner = rng.below(6);
                     let children = tree(rng, template, next, inner);
                     c.kind = CueKind::Group {
+                        crossfade: Default::default(),
                         mode: GroupMode::Timeline,
                         children,
                     };

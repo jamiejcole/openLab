@@ -447,6 +447,7 @@ pub(crate) fn replaced_by_kind(property: &CueProperty) -> bool {
         property,
         CueProperty::Target { .. }
             | CueProperty::GroupMode { .. }
+            | CueProperty::Crossfade { .. }
             | CueProperty::Media { .. }
             | CueProperty::Stage { .. }
             | CueProperty::Effects { .. }

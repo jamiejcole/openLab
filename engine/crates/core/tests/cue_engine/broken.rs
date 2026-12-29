@@ -707,6 +707,7 @@ fn a_group_warning_follows_model_edits() {
 #[test]
 fn a_group_warning_lasts_while_a_child_shows_started_broken() {
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::StartFirstAndGoToNext,
         children: vec![timed(sound(2), 1.0, 0.5, AC), memo(3)],
     };
@@ -1687,6 +1688,7 @@ fn playlist_of(n: u128, loop_: bool, children: Vec<Cue>) -> Cue {
     cue(
         n,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_,
                 shuffle: false,
@@ -2099,4 +2101,238 @@ fn fade_with_no_levels(n: u128, target: u128) -> Cue {
         levels.master_db = None;
     }
     c
+}
+
+// ----- a playlist's crossfade and children too short for it -----
+
+/// A playlist with a crossfade of `seconds`.
+fn blending(n: u128, seconds: f64, children: Vec<Cue>) -> Cue {
+    let crossfade = PlaylistCrossfade {
+        on: true,
+        duration: seconds,
+        ..PlaylistCrossfade::default()
+    };
+    cue(
+        n,
+        CueKind::Group {
+            mode: GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            crossfade: Box::new(crossfade),
+            children,
+        },
+    )
+}
+
+fn crossfade_of(c: &mut Cue) -> &mut PlaylistCrossfade {
+    match &mut c.kind {
+        CueKind::Group { crossfade, .. } => crossfade,
+        _ => panic!("not a group"),
+    }
+}
+
+/// The binary's report of cues' lengths, in seconds.
+fn lengths(rig: &mut Rig, now: SampleTime, told: &[(u128, Option<f64>)]) -> Vec<Action> {
+    let lengths = (told.iter())
+        .map(|(n, s)| (id(*n), s.map(|s| (s * f64::from(RATE)) as SampleTime)))
+        .collect();
+    rig.at(now, Input::CueLengths { lengths })
+}
+
+fn too_short(rig: &Rig) -> Vec<CueId> {
+    (rig.engine.broken_cues().into_iter())
+        .filter(|(_, p)| p.contains(&CueProblem::ShorterThanCrossfade))
+        .map(|(cue, _)| cue)
+        .collect()
+}
+
+#[test]
+fn a_playlist_child_known_to_be_shorter_than_the_crossfade_is_broken() {
+    let timeline = |n, children| cue(n, group(children));
+    let video_held = {
+        let mut c = cue(17, video());
+        if let CueKind::Video { timing, .. } = &mut c.kind {
+            timing.hold_at_end = true;
+        }
+        c
+    };
+    let looping = cue(
+        18,
+        CueKind::Group {
+            mode: GroupMode::Playlist {
+                loop_: true,
+                shuffle: false,
+            },
+            crossfade: Box::default(),
+            children: vec![wait(181, 1.0)],
+        },
+    );
+    let chain = cue(
+        19,
+        CueKind::Group {
+            mode: GroupMode::StartFirstAndEnter,
+            crossfade: Box::default(),
+            children: vec![timed(wait(191, 1.0), 0.0, 0.0, AF), wait(192, 4.0)],
+        },
+    );
+    let mut disarmed = wait(20, 8.0);
+    disarmed.armed = false;
+    let children = vec![
+        sound(2),
+        sound(3),
+        memo(4),
+        wait(5, 1.0),
+        wait(6, 3.0),
+        // Its own pre-wait is not part of what fades.
+        timed(wait(7, 2.999), 10.0, 0.0, ContinueMode::DoNotContinue),
+        sound(8),
+        cue(9, text()),
+        timeline(10, vec![wait(101, 1.0), wait(102, 2.0)]),
+        timeline(
+            11,
+            vec![timed(wait(111, 2.0), 1.0, 0.0, ContinueMode::DoNotContinue)],
+        ),
+        timeline(12, vec![memo(121), sound(122)]),
+        timeline(13, vec![]),
+        video_held,
+        looping,
+        chain,
+        disarmed,
+    ];
+    let mut rig = Rig::checked(vec![blending(1, 3.0, children), memo(30)]);
+    // Sounds and a held movie have no length until one is told.
+    assert_eq!(
+        too_short(&rig),
+        [4, 5, 7, 10, 13].map(id).to_vec(),
+        "lengths the show file holds"
+    );
+    let told = lengths(
+        &mut rig,
+        10,
+        &[(2, Some(10.0)), (3, Some(2.0)), (17, Some(1.0))],
+    );
+    assert_eq!(
+        problem_reports(&told),
+        vec![(id(3), vec![CueProblem::ShorterThanCrossfade])]
+    );
+    assert_eq!(too_short(&rig), [3, 4, 5, 7, 10, 13].map(id).to_vec());
+    assert!(rig.engine.has_broken_descendant(id(1)));
+    assert!(rig.engine.cannot_play(id(3)));
+    // Outside a playlist's crossfade nothing is held to a length.
+    assert!(rig.engine.problems(id(30)).is_empty());
+    assert_eq!(
+        CueProblem::ShorterThanCrossfade.to_string(),
+        "it is shorter than its playlist's crossfade"
+    );
+    // A length that goes unknown again is no fault.
+    lengths(&mut rig, 20, &[(3, None)]);
+    assert!(rig.engine.problems(id(3)).is_empty());
+}
+
+#[test]
+fn the_crossfade_problem_follows_edits_of_the_playlist_the_cue_and_its_place() {
+    let inner = cue(5, group(vec![wait(51, 1.0)]));
+    let mut rig = Rig::checked(vec![
+        blending(1, 3.0, vec![wait(2, 10.0), wait(3, 2.0), inner]),
+        wait(4, 1.0),
+    ]);
+    assert_eq!(too_short(&rig), [3, 5].map(id).to_vec());
+    // A shorter crossfade heals at once.
+    crossfade_of(&mut rig.ws.cue_lists[0].cues[0]).duration = 2.0;
+    assert_eq!(
+        problem_reports(&rig.tick(10)),
+        vec![(id(3), vec![])],
+        "equal is long enough"
+    );
+    crossfade_of(&mut rig.ws.cue_lists[0].cues[0]).duration = 3.0;
+    rig.tick(20);
+    // A cue inside a group child changes what the group lasts.
+    if let CueKind::Wait { duration } = &mut rig.find_mut(51).kind {
+        *duration = 5.0;
+    }
+    rig.tick(30);
+    assert_eq!(too_short(&rig), [3].map(id).to_vec());
+    // Taken out of the group, the group lasts nothing; put back, it lasts again.
+    let held = match &mut rig.find_mut(5).kind {
+        CueKind::Group { children, .. } => children.remove(0),
+        _ => panic!("not a group"),
+    };
+    rig.tick(40);
+    assert_eq!(too_short(&rig), [3, 5].map(id).to_vec());
+    if let CueKind::Group { children, .. } = &mut rig.find_mut(5).kind {
+        children.push(held);
+    }
+    rig.tick(50);
+    assert_eq!(too_short(&rig), [3].map(id).to_vec());
+    // Off, and another mode: nothing is held to a length. Back on, it is again.
+    crossfade_of(&mut rig.ws.cue_lists[0].cues[0]).on = false;
+    rig.tick(60);
+    assert_eq!(too_short(&rig), Vec::<CueId>::new());
+    crossfade_of(&mut rig.ws.cue_lists[0].cues[0]).on = true;
+    rig.tick(70);
+    assert_eq!(too_short(&rig), [3].map(id).to_vec());
+    let set_mode = |rig: &mut Rig, to: GroupMode| {
+        if let CueKind::Group { mode, .. } = &mut rig.ws.cue_lists[0].cues[0].kind {
+            *mode = to;
+        }
+    };
+    set_mode(&mut rig, GroupMode::Timeline);
+    rig.tick(80);
+    assert_eq!(too_short(&rig), Vec::<CueId>::new());
+    set_mode(
+        &mut rig,
+        GroupMode::Playlist {
+            loop_: false,
+            shuffle: false,
+        },
+    );
+    rig.tick(90);
+    assert_eq!(too_short(&rig), [3].map(id).to_vec());
+    // Moved out it is whole again, and one moved in is judged.
+    let cues = &mut rig.ws.cue_lists[0].cues;
+    let CueKind::Group { children, .. } = &mut cues[0].kind else {
+        panic!("not a group");
+    };
+    let out = children.remove(1);
+    let into = cues.remove(1);
+    if let CueKind::Group { children, .. } = &mut cues[0].kind {
+        children.push(into);
+    }
+    cues.push(out);
+    rig.tick(100);
+    assert_eq!(too_short(&rig), [4].map(id).to_vec());
+}
+
+#[test]
+fn a_cue_the_crossfade_breaks_while_it_plays_plays_on() {
+    let playlist = blending(1, 1.0, vec![sound(2), sound(3), sound(4)]);
+    let mut rig = Rig::checked(vec![playlist]);
+    lengths(
+        &mut rig,
+        0,
+        &[(2, Some(10.0)), (3, Some(5.0)), (4, Some(30.0))],
+    );
+    rig.start(10, 1);
+    rig.ended(10_010, 2, 10_010);
+    assert_eq!(rig.state(3), CueState::Running);
+    // Its own crossfade time goes past the child that plays: shown, and nothing is stopped.
+    crossfade_of(&mut rig.ws.cue_lists[0].cues[0]).duration = 8.0;
+    let raised = rig.tick(11_000);
+    assert_eq!(
+        problem_reports(&raised),
+        vec![(id(3), vec![CueProblem::ShorterThanCrossfade])]
+    );
+    assert!(voice_stops(&raised).is_empty());
+    assert_eq!(rig.state(3), CueState::Running);
+    assert_eq!(rig.state(1), CueState::Running);
+    // It plays to its end, and the playlist goes on.
+    let ended = rig.ended(15_010, 3, 15_010);
+    assert_eq!(voice_starts(&ended), vec![(id(4), 15_010)]);
+    assert_eq!(rig.state(3), CueState::Broken);
+    // Started again, the playlist passes it over.
+    rig.at(16_000, Input::HardStopAll);
+    rig.start(17_000, 1);
+    let after_first = rig.ended(27_000, 2, 27_000);
+    assert_eq!(voice_starts(&after_first), vec![(id(4), 27_000)]);
 }

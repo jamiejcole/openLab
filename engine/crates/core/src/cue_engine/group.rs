@@ -181,7 +181,7 @@ impl CueEngine {
     /// auto-following (QLab 5); only a child that breaks while it runs does (`child_left`).
     pub(super) fn start_children(&mut self, group: CueId, at: SampleTime, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(CueKind::Group { mode, children }) = self.cue_in(ws, group).map(|g| &g.kind)
+        let Some(CueKind::Group { mode, children, .. }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
             return;
         };
@@ -392,7 +392,8 @@ impl CueEngine {
     /// What `group` starts with when its action starts `offset` samples in, as it stands now; what
     /// `old` has drawn by chance is kept while it holds.
     fn aim_at(&mut self, group: CueId, old: Aim, offset: SampleTime, cx: &Ctx) -> Aim {
-        let Some(CueKind::Group { mode, children }) = self.cue_in(cx.ws, group).map(|g| &g.kind)
+        let Some(CueKind::Group { mode, children, .. }) =
+            self.cue_in(cx.ws, group).map(|g| &g.kind)
         else {
             return Aim::default();
         };
@@ -445,7 +446,8 @@ impl CueEngine {
         offset: SampleTime,
         cx: &mut Ctx,
     ) -> Option<(CueId, f64)> {
-        let Some(CueKind::Group { mode, children }) = self.cue_in(cx.ws, group).map(|g| &g.kind)
+        let Some(CueKind::Group { mode, children, .. }) =
+            self.cue_in(cx.ws, group).map(|g| &g.kind)
         else {
             return None;
         };
@@ -610,6 +612,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, shuffle },
             children,
+            ..
         }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
             return;
@@ -722,6 +725,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
+            ..
         }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
             return cx.warn(EngineWarning::TriggerIgnored { cue: group, state });
@@ -930,6 +934,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
+            ..
         }) = self.cue_in(ws, parent).map(|g| &g.kind)
         else {
             return;
@@ -1002,105 +1007,136 @@ impl CueEngine {
     /// once (broken at run time) takes nothing; a disarmed one or one with static problems
     /// takes its pre-wait only. `depth` bounds the walk into nested groups.
     pub(super) fn nominal_span(&self, cue: &Cue, depth: usize, cx: &Ctx) -> Option<SampleTime> {
-        if matches!(self.slots.get(&cue.id), Some(Slot::Broken(_))) || self.is_skipped(cue) {
+        self.span_of(cue, depth, false, cx)
+    }
+
+    /// How long `cue`'s action lasts as the show file and the lengths told have it, whatever its
+    /// state now: disarmed, broken or not. `None` if that is unknown or endless. What a
+    /// playlist's crossfade is held against.
+    pub(super) fn set_length(&self, cue: &Cue, cx: &Ctx) -> Option<SampleTime> {
+        self.action_span(cue, 0, true, cx)
+    }
+
+    /// [`Self::nominal_span`], or with `as_set` [`Self::set_length`] with the pre-wait.
+    fn span_of(&self, cue: &Cue, depth: usize, as_set: bool, cx: &Ctx) -> Option<SampleTime> {
+        if !as_set
+            && (matches!(self.slots.get(&cue.id), Some(Slot::Broken(_))) || self.is_skipped(cue))
+        {
             return Some(0);
         }
         let pre = cx.secs(cue.pre_wait, &self.config);
-        let action = if !self.is_armed(cue) || self.has_problems(cue.id) {
+        let action = if !as_set && (!self.is_armed(cue) || self.has_problems(cue.id)) {
             0
         } else {
-            match &cue.kind {
-                CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
-                    self.lengths.get(&cue.id).copied()?
-                }
-                CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
-                    cx.secs(*duration, &self.config)
-                }
-                // Round a looping path until it is stopped.
-                CueKind::Network {
-                    send, destination, ..
-                } => {
-                    let on = cx.ws.network_message_type(*destination);
-                    if send.loops(on) {
-                        return None;
-                    }
-                    cx.secs(send.length(on), &self.config)
-                }
-                // No duration: it runs until it is stopped, with no length.
-                CueKind::Mic { duration, .. } if *duration > 0.0 => {
-                    cx.secs(*duration, &self.config)
-                }
-                CueKind::Mic { .. } => return None,
-                CueKind::Midi { message, .. } if message.is_timed() => {
-                    cx.secs(message.duration, &self.config)
-                }
-                CueKind::Midi { .. } => 0,
-                CueKind::Timecode {
-                    rate,
-                    start_frame,
-                    end_frame,
-                    ..
-                } => cx.secs(
-                    rate.sounding_seconds(*start_frame, (*end_frame)?),
-                    &self.config,
-                ),
-                CueKind::Group { mode, children } => {
-                    if depth > crate::validate::MAX_GROUP_DEPTH {
-                        return None;
-                    }
-                    let span = |c: &Cue| self.nominal_span(c, depth.saturating_add(1), cx);
-                    match mode {
-                        GroupMode::Timeline => children
-                            .iter()
-                            .try_fold(0, |acc: SampleTime, c| Some(acc.max(span(c)?)))?,
-                        GroupMode::Playlist { loop_, .. } => {
-                            let pass = children.iter().try_fold(0, |acc: SampleTime, c| {
-                                Some(acc.saturating_add(span(c)?))
-                            })?;
-                            // One that takes no time to go round is ended (`playlist_next`).
-                            if *loop_ && pass > 0 {
-                                return None;
-                            }
-                            pass
-                        }
-                        GroupMode::StartFirstAndEnter | GroupMode::StartFirstAndGoToNext => {
-                            self.chain_span(children, depth.saturating_add(1), cx)?
-                        }
-                        // It depends on the child it picks.
-                        GroupMode::StartRandom => return None,
-                    }
-                }
-                CueKind::Memo
-                | CueKind::Start { .. }
-                | CueKind::Stop { .. }
-                | CueKind::Pause { .. }
-                | CueKind::Load { .. }
-                | CueKind::Reset { .. }
-                | CueKind::Devamp { .. }
-                | CueKind::GoTo { .. }
-                | CueKind::Arm { .. }
-                | CueKind::Disarm { .. }
-                | CueKind::Target { .. } => 0,
-            }
+            self.action_span(cue, depth, as_set, cx)?
         };
         Some(pre.saturating_add(action))
+    }
+
+    fn action_span(&self, cue: &Cue, depth: usize, as_set: bool, cx: &Ctx) -> Option<SampleTime> {
+        Some(match &cue.kind {
+            // A movie that holds its last picture ends only when it is stopped.
+            CueKind::Video {
+                duration: None,
+                timing,
+                ..
+            } if as_set && timing.hold_at_end => return None,
+            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
+                self.lengths.get(&cue.id).copied()?
+            }
+            CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
+                cx.secs(*duration, &self.config)
+            }
+            // Round a looping path until it is stopped.
+            CueKind::Network {
+                send, destination, ..
+            } => {
+                let on = cx.ws.network_message_type(*destination);
+                if send.loops(on) {
+                    return None;
+                }
+                cx.secs(send.length(on), &self.config)
+            }
+            // No duration: it runs until it is stopped, with no length.
+            CueKind::Mic { duration, .. } if *duration > 0.0 => cx.secs(*duration, &self.config),
+            CueKind::Mic { .. } => return None,
+            CueKind::Midi { message, .. } if message.is_timed() => {
+                cx.secs(message.duration, &self.config)
+            }
+            CueKind::Midi { .. } => 0,
+            CueKind::Timecode {
+                rate,
+                start_frame,
+                end_frame,
+                ..
+            } => cx.secs(
+                rate.sounding_seconds(*start_frame, (*end_frame)?),
+                &self.config,
+            ),
+            CueKind::Group { mode, children, .. } => {
+                if depth > crate::validate::MAX_GROUP_DEPTH {
+                    return None;
+                }
+                let span = |c: &Cue| self.span_of(c, depth.saturating_add(1), as_set, cx);
+                match mode {
+                    GroupMode::Timeline => children
+                        .iter()
+                        .try_fold(0, |acc: SampleTime, c| Some(acc.max(span(c)?)))?,
+                    GroupMode::Playlist { loop_, .. } => {
+                        let pass = children
+                            .iter()
+                            .try_fold(0, |acc: SampleTime, c| Some(acc.saturating_add(span(c)?)))?;
+                        // One that takes no time to go round is ended (`playlist_next`).
+                        if *loop_ && pass > 0 {
+                            return None;
+                        }
+                        pass
+                    }
+                    GroupMode::StartFirstAndEnter | GroupMode::StartFirstAndGoToNext => {
+                        self.chain_span(children, depth.saturating_add(1), as_set, cx)?
+                    }
+                    // It depends on the child it picks.
+                    GroupMode::StartRandom => return None,
+                }
+            }
+            CueKind::Memo
+            | CueKind::Start { .. }
+            | CueKind::Stop { .. }
+            | CueKind::Pause { .. }
+            | CueKind::Load { .. }
+            | CueKind::Reset { .. }
+            | CueKind::Devamp { .. }
+            | CueKind::GoTo { .. }
+            | CueKind::Arm { .. }
+            | CueKind::Disarm { .. }
+            | CueKind::Target { .. } => 0,
+        })
     }
 
     /// How long a start-first group of `children` runs: its first child and those their continues
     /// start in turn, until the last of them, a post-wait included, is over. `None` if that is
     /// unknown or endless.
-    fn chain_span(&self, children: &[Cue], depth: usize, cx: &Ctx) -> Option<SampleTime> {
+    fn chain_span(
+        &self,
+        children: &[Cue],
+        depth: usize,
+        as_set: bool,
+        cx: &Ctx,
+    ) -> Option<SampleTime> {
         let mut at: SampleTime = 0;
         let mut end: SampleTime = 0;
-        let mut rest = children.iter().filter(|c| !self.is_skipped(c)).peekable();
+        let mut rest = (children.iter())
+            .filter(|c| as_set || !self.is_skipped(c))
+            .peekable();
         while let Some(c) = rest.next() {
             // Its start is refused, so nothing follows it.
-            if matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
+            if !as_set && matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
                 break;
             }
-            let over = at.saturating_add(self.nominal_span(c, depth, cx)?);
+            let over = at.saturating_add(self.span_of(c, depth, as_set, cx)?);
             end = end.max(over);
-            if super::starts_next_on_devamp(c, self.is_armed(c) && !self.has_problems(c.id)) {
+            let armed = as_set || (self.is_armed(c) && !self.has_problems(c.id));
+            if super::starts_next_on_devamp(c, armed) {
                 // The next one waits on a loop being left.
                 if rest.peek().is_some() {
                     return None;
@@ -1132,6 +1168,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
+            ..
         }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
             return;
@@ -1538,7 +1575,7 @@ impl CueEngine {
                     _ if id != cue && self.has_problems(id) => continue,
                     _ => break,
                 };
-                let Some(CueKind::Group { mode, children }) =
+                let Some(CueKind::Group { mode, children, .. }) =
                     self.cue_in(cx.ws, id).map(|m| &m.kind)
                 else {
                     continue;

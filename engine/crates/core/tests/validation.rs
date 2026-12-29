@@ -1371,6 +1371,7 @@ fn start_cycle_check_handles_shared_nodes_and_tails() {
         cue(
             6,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![cue(7, start(4)), cue(70, start(5)), cue(71, start(8))],
             },
@@ -1407,6 +1408,7 @@ fn devamp_may_target_a_playlist_group() {
         cue(
             1,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Playlist {
                     loop_: true,
                     shuffle: false,

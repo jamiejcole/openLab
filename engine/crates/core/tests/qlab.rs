@@ -588,6 +588,7 @@ fn deleting_a_groups_child_leaves_the_group_and_targets_to_it_become_none() {
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![cue(11, CueKind::Memo), cue(12, CueKind::Memo)],
         },

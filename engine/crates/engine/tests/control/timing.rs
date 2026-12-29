@@ -51,6 +51,7 @@ fn a_group_starts_its_children_on_the_same_sample() {
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![audio(1, &a, 0), audio(2, &b, 1)],
         },
@@ -236,6 +237,7 @@ fn a_playlist_moves_on_on_the_exact_end_sample() {
     let playlist = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: false,
                 shuffle: false,

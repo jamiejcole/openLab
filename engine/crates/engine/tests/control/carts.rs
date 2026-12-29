@@ -527,6 +527,7 @@ fn rules_for_what_a_cart_holds() {
     let group = cue(
         6,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: openlab_core::GroupMode::Timeline,
             children: vec![],
         },

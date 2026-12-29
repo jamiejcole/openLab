@@ -1299,7 +1299,11 @@ impl Converter<'_, '_> {
                     );
                 }
                 let children = self.cues(ar.array(f.get("cues"))?, depth + 1)?;
-                CueKind::Group { mode, children }
+                CueKind::Group {
+                    mode,
+                    crossfade: Box::default(),
+                    children,
+                }
             }
             "StartCue" => CueKind::Start { target: None },
             "StopCue" => CueKind::Stop { target: None },

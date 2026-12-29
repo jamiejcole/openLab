@@ -465,6 +465,7 @@ fn a_cue_marked_for_its_continue_stopped_before_the_cut_is_told_too() {
     let mut child = audio(1, &path, 0);
     child.continue_mode = ContinueMode::AutoFollow;
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![child],
     };
@@ -2168,6 +2169,7 @@ fn a_playlist_child_whose_stream_fails_before_it_plays_is_skipped() {
     let playlist = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: false,
                 shuffle: false,
@@ -2203,6 +2205,7 @@ fn a_playlist_child_whose_stream_fails_after_it_played_halts_the_playlist() {
     let playlist = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: false,
                 shuffle: false,

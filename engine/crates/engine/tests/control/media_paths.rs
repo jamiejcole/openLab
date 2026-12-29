@@ -337,6 +337,7 @@ fn a_clipboard_nested_too_deep_is_refused_and_changes_nothing() {
         deepest = cue(
             1001 + n,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: openlab_core::GroupMode::Timeline,
                 children: vec![deepest],
             },

@@ -475,6 +475,7 @@ fn test_workspace() -> Workspace {
         cue(
             1,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![],
             },
@@ -482,6 +483,7 @@ fn test_workspace() -> Workspace {
         cue(
             2,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![],
             },
@@ -1205,6 +1207,7 @@ async fn disconnect_frees_the_session() {
         .send(ServerMessage::Runtime {
             seq: 1,
             changes: vec![RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
@@ -1317,6 +1320,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
         .send(ServerMessage::Runtime {
             seq: 4,
             changes: vec![RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: id(2),
                 state: WireCueState::Running,
                 reason: None,
@@ -1345,6 +1349,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
         .send(ServerMessage::Runtime {
             seq: 5,
             changes: vec![RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: id(2),
                 state: WireCueState::Idle,
                 reason: None,
@@ -1368,6 +1373,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
         .send(ServerMessage::Runtime {
             seq: 6,
             changes: vec![RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
@@ -1823,6 +1829,7 @@ async fn updates_to_a_subscriber_are_not_held_to_the_byte_budget_of_a_stranger()
             .send(ServerMessage::Runtime {
                 seq,
                 changes: vec![RuntimeChange::CueState {
+                    crossfade: Default::default(),
                     cue: id(1),
                     state: if seq % 2 == 0 {
                         WireCueState::Paused
@@ -2497,6 +2504,7 @@ async fn a_custom_address_the_app_sets_fires_go_over_the_wire_and_undo_puts_the_
     ws.cue_lists[0].cues.push(cue(
         3,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![],
         },
@@ -2563,6 +2571,7 @@ async fn a_custom_audition_go_address_auditions_over_the_wire() {
 async fn always_audition_over_osc_leaves_go_in_the_show_and_audition_go_tries_a_cue() {
     let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::StartFirstAndEnter,
         children: vec![wait(23)],
     };
@@ -3936,6 +3945,7 @@ fn other_workspace() -> Workspace {
     let mut other = workspace(vec![cue(
         21,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![],
         },
@@ -7701,6 +7711,7 @@ fn a_sound_a_group_and_a_memo() -> Workspace {
     let mut sound = show::audio(1, &show::wav(&show::dc(480_000, 0.5)), 0);
     sound.number = Some("1".into());
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![],
     };
@@ -8045,6 +8056,7 @@ async fn osc_deletes_every_active_cue_in_one_step() {
     let lasts = || CueKind::Wait { duration: 600.0 };
     let mut ws = test_workspace();
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![numbered(5, lasts()), numbered(6, lasts())],
     };

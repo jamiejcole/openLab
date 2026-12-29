@@ -873,7 +873,14 @@ fn a_playlist_loaded_past_a_looping_2d_fade_plays_it() {
         shuffle: false,
     };
     let children = vec![fade, network(11)];
-    let mut g = cue(1, CueKind::Group { mode, children });
+    let mut g = cue(
+        1,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    );
     g.continue_mode = ContinueMode::AutoFollow;
     let mut rig = Rig::with_lookahead(vec![g, memo(2)], 10);
     let time = 100.0;
@@ -1128,7 +1135,14 @@ fn a_playlist_loaded_past_a_text_cue_stands_on_what_follows() {
     let children = vec![looping, wait(11, 5.0)];
     let mut rig = on_type(
         NetworkMessageType::Text,
-        vec![cue(1, CueKind::Group { mode, children })],
+        vec![cue(
+            1,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )],
     );
     rig.at(
         0,

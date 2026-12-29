@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::effects::{Effects, Medium};
+use crate::fade_curve::CurveShape;
 use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
 use crate::picture::PictureLook;
@@ -998,6 +999,97 @@ pub enum GroupMode {
     StartRandom,
 }
 
+/// How a Playlist group blends its children, kept beside the group's mode so that a change of
+/// mode and back keeps it. Each child rises over `duration` seconds from its start and falls
+/// over `duration` seconds before its end.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistCrossfade {
+    pub on: bool,
+    /// Seconds, 0 to [`MAX_TIME`].
+    pub duration: f64,
+    /// The level of the child that leaves, over the crossfade.
+    pub fade_out: CrossfadeSide,
+    /// The level of the child that arrives.
+    pub fade_in: CrossfadeSide,
+}
+
+/// The time a new crossfade takes, seconds.
+pub const DEFAULT_CROSSFADE_SECONDS: f64 = 3.0;
+
+impl Default for PlaylistCrossfade {
+    fn default() -> Self {
+        Self {
+            on: false,
+            duration: DEFAULT_CROSSFADE_SECONDS,
+            fade_out: CrossfadeSide::default(),
+            fade_in: CrossfadeSide::default(),
+        }
+    }
+}
+
+impl PlaylistCrossfade {
+    /// Whether it is that of a group nobody has set one on (`skip_serializing_if`).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Puts right every value it may not hold and names the fields it did that to.
+    pub fn repair(&mut self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        if !self.duration.is_finite() {
+            self.duration = DEFAULT_CROSSFADE_SECONDS;
+            fields.push("crossfade.duration");
+        } else if !(0.0..=MAX_TIME).contains(&self.duration) {
+            self.duration = self.duration.clamp(0.0, MAX_TIME);
+            fields.push("crossfade.duration");
+        }
+        if self.fade_out.repair() {
+            fields.push("crossfade.fade_out");
+        }
+        if self.fade_in.repair() {
+            fields.push("crossfade.fade_in");
+        }
+        fields
+    }
+}
+
+/// One side of a crossfade: its curve, and where in the crossfade's time it begins and ends
+/// (parts of it, `0 <= start < end <= 1`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrossfadeSide {
+    pub shape: CurveShape,
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Default for CrossfadeSide {
+    fn default() -> Self {
+        Self {
+            shape: CurveShape::default(),
+            start: 0.0,
+            end: 1.0,
+        }
+    }
+}
+
+impl CrossfadeSide {
+    /// A shape it may not hold gets the default one, ends out of order or range the whole time.
+    fn repair(&mut self) -> bool {
+        let mut repaired = false;
+        if !self.shape.is_valid() {
+            self.shape = CurveShape::default();
+            repaired = true;
+        }
+        if !(0.0 <= self.start && self.start < self.end && self.end <= 1.0) {
+            (self.start, self.end) = (0.0, 1.0);
+            repaired = true;
+        }
+        repaired
+    }
+}
+
 /// A typed OSC argument.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1118,6 +1210,10 @@ pub enum CueKind {
     },
     Group {
         mode: GroupMode,
+        /// How a playlist blends its children; boxed so a cue's kind stays small. Absent in a
+        /// file: the default, off.
+        #[serde(default, skip_serializing_if = "PlaylistCrossfade::is_default")]
+        crossfade: Box<PlaylistCrossfade>,
         children: Vec<Cue>,
     },
     Start {

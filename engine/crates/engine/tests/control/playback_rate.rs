@@ -1407,7 +1407,14 @@ fn stems_given_a_live_rate_together_stay_together() {
     for loaded in [false, true] {
         let mode = openlab_core::GroupMode::Timeline;
         let children = vec![stem(0), stem(1)];
-        let mut s = show(workspace(vec![cue(9, CueKind::Group { mode, children })]));
+        let mut s = show(workspace(vec![cue(
+            9,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )]));
         if loaded {
             load(&mut s, 9, 0.0);
         } else {

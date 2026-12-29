@@ -23,7 +23,7 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     Command, ContinueMode, CueIndex, CueKind, CueListId, CueProperty, GroupMode, NetworkPatchId,
-    PatchId, Position, Workspace, WorkspaceId, model_changes,
+    PatchId, PlaylistCrossfade, Position, Workspace, WorkspaceId, model_changes,
 };
 use uuid::Uuid;
 
@@ -114,6 +114,7 @@ fn edits_keep_the_store_equal_to_the_engine_and_a_cue_edit_is_made_in_place() {
     let mut held = store(&engine);
     let list = engine.cue_lists[0].id;
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: Vec::new(),
     };
@@ -218,6 +219,7 @@ fn run_states_problems_and_refusals_show_as_they_are() {
                 problems: Vec::new(),
             },
             RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: c,
                 state: WireCueState::Running,
                 reason: None,
@@ -238,6 +240,7 @@ fn small_show() -> (Store, Workspace, CueListId) {
     let mut held = store(&engine);
     let list = engine.cue_lists[0].id;
     let group = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::StartFirstAndEnter,
         children: Vec::new(),
     };

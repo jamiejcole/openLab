@@ -268,6 +268,7 @@ pub enum WireProblem {
     /// The cue is set to continue right inside a Timeline group, where nothing follows it. It
     /// still plays.
     ContinueInTimeline,
+    ShorterThanCrossfade,
     StartedBroken,
     /// A Text cue's font is not on this machine.
     MissingFont {
@@ -397,6 +398,7 @@ impl From<&CueProblem> for WireProblem {
             },
             CueProblem::NothingPlays => Self::NothingPlays,
             CueProblem::ContinueInTimeline => Self::ContinueInTimeline,
+            CueProblem::ShorterThanCrossfade => Self::ShorterThanCrossfade,
             CueProblem::StartedBroken => Self::StartedBroken,
             CueProblem::MissingFont { font } => Self::MissingFont {
                 font: problem_text(font),
@@ -740,6 +742,13 @@ pub enum Mover {
     Person(u64),
 }
 
+/// The side of a playlist's crossfade a cue is marked with. The arriving cue only plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireCrossfade {
+    Out,
+}
+
 /// One change to what the operator sees of the running show, event-driven. Carried by
 /// `runtime { seq, changes }`; applied in order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -757,6 +766,10 @@ pub enum RuntimeChange {
         /// is now. Absent: false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tailing: bool,
+        /// `out`: the cue is falling in its playlist's crossfade, whatever its state. Absent: it
+        /// is not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crossfade: Option<WireCrossfade>,
     },
     /// The cue's full list of static problems; empty when it has none.
     Problems {
@@ -965,6 +978,7 @@ impl RuntimeChange {
                     state: state.into(),
                     reason: engine.state_reason(*cue, state).map(Into::into),
                     tailing: engine.is_tailing(*cue),
+                    crossfade: None,
                 }
             }
             // Sent with the state the cue has, which has not changed.
@@ -975,6 +989,7 @@ impl RuntimeChange {
                     state: state.into(),
                     reason: engine.state_reason(*cue, state).map(Into::into),
                     tailing: *tailing,
+                    crossfade: None,
                 }
             }
             Action::PlayheadChanged { list, cue, rev } => Self::Playhead {

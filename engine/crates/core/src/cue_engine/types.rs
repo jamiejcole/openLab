@@ -658,6 +658,8 @@ pub enum CueProblem {
     /// group's cues start together, so nothing follows this one. It still plays
     /// ([`Self::lets_play`]).
     ContinueInTimeline,
+    /// A child of a playlist whose crossfade takes longer than the cue lasts.
+    ShorterThanCrossfade,
     /// It was triggered while it had problems, which have been fixed since; the run it started
     /// (its timing, without its action) has not ended yet. Gone when that run ends.
     StartedBroken,
@@ -827,6 +829,9 @@ impl fmt::Display for CueProblem {
                 write!(f, "its slices cannot be played: {reason}")
             }
             Self::NothingPlays => write!(f, "every slice is skipped, so no part of its file plays"),
+            Self::ShorterThanCrossfade => {
+                write!(f, "it is shorter than its playlist's crossfade")
+            }
             Self::ContinueInTimeline => write!(
                 f,
                 "is set to continue inside a Timeline group, where nothing follows it"

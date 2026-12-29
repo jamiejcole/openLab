@@ -35,7 +35,7 @@ use crate::command_model::{
 };
 use crate::cue::{
     ContinueMode, Cue, CueColor, CueKind, DuckOthers, FadeAndStopOthers, GroupMode, MediaRef,
-    OscArg, SecondTrigger, Triggers,
+    OscArg, PlaylistCrossfade, SecondTrigger, Triggers,
 };
 use crate::effects::{Effects, Medium};
 use crate::model::{
@@ -141,6 +141,10 @@ pub enum CueProperty {
     /// Only for Groups. Children are not touched.
     GroupMode {
         value: GroupMode,
+    },
+    /// Only for Groups, whatever their mode: how a playlist blends its children.
+    Crossfade {
+        value: PlaylistCrossfade,
     },
     /// Replaces everything kind-specific: levels, routing, fades, slices, network arguments.
     /// Neither the old nor the new kind may be a Group: add and remove cues for that.

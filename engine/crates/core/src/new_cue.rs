@@ -118,6 +118,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
         },
         "group" => CueKind::Group {
             mode: GroupMode::Timeline,
+            crossfade: Box::default(),
             children: Vec::new(),
         },
         "memo" => CueKind::Memo,

@@ -111,7 +111,14 @@ fn fade(n: u128, target: CueId, db: f64, duration: f64, stop: bool) -> Cue {
 }
 
 fn group(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 fn new_list(id: CueListId, name: &str, number: &str, cues: Vec<Cue>) -> CueList {
@@ -1216,7 +1223,14 @@ fn a_go_worked_out_over_many_blocks_is_carried_out_on_one_sample() {
     let mode = GroupMode::Timeline;
     let rest = vec![
         audio(31, &wav(&dc(200_000, LEVEL)), 0),
-        cue(900, CueKind::Group { mode, children }),
+        cue(
+            900,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        ),
     ];
     let third = CueListId(Uuid::from_u128(952));
     ws.cue_lists.push(new_list(third, "Third", "T", rest));

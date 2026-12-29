@@ -248,6 +248,7 @@ impl CueEngine {
         let CueKind::Group {
             mode: GroupMode::Playlist { loop_, shuffle },
             children,
+            ..
         } = &group.kind
         else {
             return None;
@@ -367,6 +368,7 @@ impl CueEngine {
         let CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
+            ..
         } = &group.kind
         else {
             return false;

@@ -339,6 +339,7 @@ pub(super) fn after_go(
                 CueKind::Group {
                     mode: GroupMode::StartFirstAndEnter,
                     children,
+                    ..
                 },
             ..
         },

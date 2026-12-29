@@ -695,6 +695,7 @@ fn property_class(property: &CueProperty) -> GuestClass {
         | CueProperty::DuckOthers { .. }
         | CueProperty::Target { .. }
         | CueProperty::GroupMode { .. }
+        | CueProperty::Crossfade { .. }
         | CueProperty::Kind { .. }
         | CueProperty::KindFields { .. }
         | CueProperty::Media { .. }
@@ -878,6 +879,7 @@ impl Files<'_> {
             | CueProperty::DuckOthers { .. }
             | CueProperty::Target { .. }
             | CueProperty::GroupMode { .. }
+            | CueProperty::Crossfade { .. }
             | CueProperty::Stage { .. }
             | CueProperty::Effects { .. }
             | CueProperty::EditEffects { .. }

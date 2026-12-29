@@ -2197,6 +2197,7 @@ mod tests {
             state,
             reason: None,
             tailing: false,
+            crossfade: None,
         };
         let audition = Mark::Still(AUDITION, look.blue);
         told(&mut store, RuntimeChange::Auditioning { cue, active: true });

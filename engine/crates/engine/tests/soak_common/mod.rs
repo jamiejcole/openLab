@@ -211,6 +211,7 @@ pub fn build() -> Built {
         cue(
             7,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![
                     audio(71, &f800, 0),
@@ -222,6 +223,7 @@ pub fn build() -> Built {
         cue(
             8,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Playlist {
                     loop_: false,
                     shuffle: false,
@@ -236,6 +238,7 @@ pub fn build() -> Built {
         cue(
             9,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Playlist {
                     loop_: true,
                     shuffle: true,
@@ -246,6 +249,7 @@ pub fn build() -> Built {
         cue(
             10,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::StartFirstAndEnter,
                 children: vec![audio(101, &f800, 0), audio(102, &f300, 1)],
             },
@@ -253,6 +257,7 @@ pub fn build() -> Built {
         cue(
             11,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::StartRandom,
                 children: vec![
                     audio(111, &f300, 0),

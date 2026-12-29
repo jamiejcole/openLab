@@ -8027,6 +8027,7 @@ fn five_video_cues_fired_together_start_in_step_when_one_is_still_opening() {
         10,
         CueKind::Group {
             mode: openlab_core::GroupMode::Timeline,
+            crossfade: Default::default(),
             children,
         },
     );
@@ -15691,6 +15692,7 @@ fn scene_change(first: &Path, second: &Path, sound: Option<&Path>) -> Workspace 
             n,
             CueKind::Group {
                 mode: openlab_core::GroupMode::Timeline,
+                crossfade: Default::default(),
                 children,
             },
         )

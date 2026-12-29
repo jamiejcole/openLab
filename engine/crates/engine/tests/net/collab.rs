@@ -1114,6 +1114,7 @@ async fn a_continue_in_a_timeline_group_is_marked_on_both_computers_and_plays() 
         index,
     };
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: Vec::new(),
     };

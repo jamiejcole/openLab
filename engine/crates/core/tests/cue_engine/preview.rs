@@ -229,7 +229,17 @@ fn a_group_preview_plays_its_text_cues_too_whatever_its_mode_and_sends_no_messag
             off,
             inner,
         ];
-        let mut ws = workspace(vec![cue(10, CueKind::Group { mode, children }), sound(20)]);
+        let mut ws = workspace(vec![
+            cue(
+                10,
+                CueKind::Group {
+                    crossfade: Default::default(),
+                    mode,
+                    children,
+                },
+            ),
+            sound(20),
+        ]);
         ws.stages = vec![Stage::new(stage_id(1), "Stage", 1920, 1080)];
         let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
         let p = rig.preview(500, 10);
@@ -601,7 +611,14 @@ fn auditions_of_a_group_run_its_children_as_auditions_and_leave_the_shows_run_of
             loop_: false,
             shuffle: false,
         };
-        cue(n, CueKind::Group { mode, children })
+        cue(
+            n,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )
     };
     let mut rig = stage_and_phones(vec![playlist(10, vec![sound(11), sound(12)])]);
     let go = rig.audition_go(0);
@@ -1193,6 +1210,7 @@ fn an_audition_ended_for_the_graphics_card_starts_nothing_more() {
         cue(
             10,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: playlist,
                 children,
             },
@@ -1431,6 +1449,7 @@ fn an_input_for_the_show_alone_leaves_the_audition_be() {
 #[test]
 fn an_auditions_go_on_a_group_starts_a_new_visit_of_the_playhead() {
     let entered = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::StartFirstAndEnter,
         children: vec![memo(11), memo(12)],
     };
@@ -1482,7 +1501,14 @@ fn a_cue_marked_for_its_continue_in_a_timeline_group_auditions_and_previews() {
     let child = timed(sound(10), 0.0, 0.0, AC);
     let mode = GroupMode::Timeline;
     let children = vec![child, sound(11)];
-    let mut rig = stage_and_phones(vec![cue(1, CueKind::Group { mode, children })]);
+    let mut rig = stage_and_phones(vec![cue(
+        1,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )]);
     assert_eq!(rig.state(10), CueState::Broken);
     let on = rig.audition(10, 1);
     assert!(warnings(&on).is_empty(), "{:?}", warnings(&on));

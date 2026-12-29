@@ -633,6 +633,7 @@ fn guest_problem(problem: WireProblem) -> WireProblem {
         | WireProblem::SlicesUnplayable { .. }
         | WireProblem::NothingPlays
         | WireProblem::ContinueInTimeline
+        | WireProblem::ShorterThanCrossfade
         | WireProblem::StartedBroken
         | WireProblem::MissingFont { .. }
         | WireProblem::InvalidSize

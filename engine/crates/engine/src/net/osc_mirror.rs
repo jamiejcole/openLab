@@ -1379,6 +1379,7 @@ mod tests {
     fn group(n: u128, children: Vec<Cue>) -> Cue {
         let mut c = cue(n);
         c.kind = CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children,
         };
@@ -1513,6 +1514,7 @@ mod tests {
             state,
             reason: None,
             tailing: false,
+            crossfade: None,
         }
     }
 
@@ -1956,6 +1958,7 @@ mod tests {
                 state: WireCueState::Broken,
                 reason: None,
                 tailing: false,
+                crossfade: None,
             }],
             problems: vec![],
             group_warnings: vec![],
@@ -2102,6 +2105,7 @@ mod tests {
             state: WireCueState::Idle,
             reason: None,
             tailing: true,
+            crossfade: None,
         };
         m.runtime(3, &[tail]);
         assert!(is(&m, 1, CueField::IsTailingOut) && !is(&m, 1, CueField::IsActionRunning));
@@ -2333,6 +2337,7 @@ mod tests {
         };
         cues[1].post_wait = 1.5;
         cues[2].kind = CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![],
         };
