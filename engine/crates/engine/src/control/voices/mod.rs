@@ -1441,8 +1441,8 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
     }
 }
 
-/// The gain `target` has on a voice's first sample: what `vs` starts it with (the duck stage at
-/// 1.0, its cap at the mixer's ceiling).
+/// The gain `target` has on a voice's first sample: what `vs` starts it with (the duck stage and
+/// a playlist's rise and fall at 1.0, the duck's cap at the mixer's ceiling).
 fn initial_gain(vs: &VoiceStart, target: GainTarget) -> f32 {
     let width = vs.cue_outputs.len();
     match target {
@@ -1462,6 +1462,7 @@ fn initial_gain(vs: &VoiceStart, target: GainTarget) -> f32 {
         }
         GainTarget::Input(i) => vs.inputs.get(usize::from(i)).copied().unwrap_or(1.0),
         GainTarget::Trim => vs.trim,
+        GainTarget::PlaylistRise | GainTarget::PlaylistFall => 1.0,
         GainTarget::CueOutputTrim(o) => vs.output_trims.get(usize::from(o)).copied().unwrap_or(1.0),
     }
 }

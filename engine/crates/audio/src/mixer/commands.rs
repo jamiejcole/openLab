@@ -200,12 +200,19 @@ pub(super) fn ramp_voice(
         let unheard = v.fresh || v.hushed;
         let mut ramp = |gains: &[(GainTarget, f32)], fade, shape: Option<&FadeShape>| {
             let (frames, curve) = ramp_shape(fade, unheard, dezip);
-            let slot = shape.filter(|_| frames > 0).and_then(|s| v.own_shape(s));
-            if shape.is_some() && frames > 0 && slot.is_none() {
+            // The gains of a playlist's blend keep their shapes apart.
+            let shared = shape.filter(|_| gains.iter().any(|(t, _)| t.playlist().is_none()));
+            let slot = shared.filter(|_| frames > 0).and_then(|s| v.own_shape(s));
+            if shared.is_some() && frames > 0 && slot.is_none() {
                 let count = &outbox.shared.shapeless_ramps;
                 count.fetch_add(1, Ordering::Relaxed);
             }
             for &(target, gain) in gains {
+                if let Some(k) = target.playlist() {
+                    let fade = Fade::new(frames, curve);
+                    v.ramp_playlist(k, sanitize_gain(gain), fade, shape, shapes);
+                    continue;
+                }
                 v.ramp_gain(target, sanitize_gain(gain), frames, curve, slot, shapes);
             }
             outbox.shared.meters.widen(v.slot, v.width);

@@ -183,12 +183,28 @@ pub enum GainTarget {
     /// Cue output `n`'s trim, after its `CueOutput` gain: 1.0 at a start unless
     /// [`VoiceStart::output_trims`] says otherwise. Naming one does not widen the voice.
     CueOutputTrim(u16),
+    /// The whole voice's rise at its start as a playlist blends one cue into the next: 1.0 at
+    /// every start, kept within 0.0 and 1.0. Beside `Master`, `Duck` and the stop fade, which it
+    /// multiplies, so an effect's tail and a level edit are heard under it.
+    PlaylistRise,
+    /// The whole voice's fall before its end in such a blend: as `PlaylistRise`, and a factor of
+    /// its own, as a cue can rise and fall at once.
+    PlaylistFall,
 }
 
 impl GainTarget {
     /// A trim: never on a Fade cue curve of the voice's own (no Fade cue moves one).
     pub(crate) fn is_plain(self) -> bool {
         matches!(self, Self::Trim | Self::CueOutputTrim(_))
+    }
+
+    /// Which of a voice's two gains of a playlist's blend it is ([`Voice::playlist`]).
+    fn playlist(self) -> Option<usize> {
+        match self {
+            Self::PlaylistRise => Some(0),
+            Self::PlaylistFall => Some(1),
+            _ => None,
+        }
     }
 }
 

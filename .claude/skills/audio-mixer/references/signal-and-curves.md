@@ -16,7 +16,7 @@ audio thread: voice reads ring -> trims/loops/slices -> integrated fades -> inpu
 ## Signal path
 Per sample, voice routed through patch P, input channel i, cue output o, device output d:
 ```
-voice_gain   = boosted(master(t), duck(t)) * stop(t) * trim(t) * fade_env(p)
+voice_gain   = boosted(master(t), duck(t)) * rise(t) * fall(t) * stop(t) * trim(t) * fade_env(p)
 boosted(m,d) = m * d, but no more than max(duck_cap, m) while d > 1
 bus_P[o]    += sum_i input[i] * in[i](t) * crosspoint[i][o](t) * (cue_out[o](t) * out_trim[o](t) * voice_gain)
 dev[d]       = sum_P sum_o bus_P[o] * patch_P[o][d](t)
@@ -31,12 +31,17 @@ out[d]       = dev[d] * global_master(t)
 ## Commands
 | Command | Semantics |
 |---|---|
-| `Ramp { voice, target, gain, fade }` | ramps one voice gain (`Master`, `Duck`, `DuckCap`, `CueOutput(o)`, `Crosspoint { input, output }`, `Input(i)`, `Trim`, `CueOutputTrim(o)`) to `gain` with `fade.curve` over `fade.frames`; `Duck` and `DuckCap` below, the input levels and trims after the table |
+| `Ramp { voice, target, gain, fade }` | ramps one voice gain (`Master`, `Duck`, `DuckCap`, `CueOutput(o)`, `Crosspoint { input, output }`, `Input(i)`, `Trim`, `CueOutputTrim(o)`, `PlaylistRise`, `PlaylistFall`) to `gain` with `fade.curve` over `fade.frames`; `Duck` and `DuckCap` below, the input levels and trims after the table |
 
 **Input levels and trims** (a cue's `input_db`, `trim_db`, `output_trim_db`)
 - `Input(i)` scales file channel `i` before every crosspoint of its row; `Trim` scales the whole voice after master, duck and stop fade; `CueOutputTrim(o)` scales output `o` after its `CueOutput` gain. Each is 1.0 at a start unless `VoiceStart::inputs`, `trim` or `output_trims` say otherwise, and at exactly 1.0 and not ramping it costs nothing.
 - No Fade cue moves a trim (a shaped ramp naming one moves it linearly, `GainTarget::is_plain`). A Fade cue moves an input level on its own curve as it moves a master (`Voice::own_shape` counts input levels as followers; the input stage and the kept tails read them through `fill_own` and `current_own`). A paused voice's tails are heard through them at their frozen values.
 - `CueOutputTrim(o)` never widens the voice. For an output past its width it is set at once (nothing is heard there), kept for a later widening, and reset to 1.0 by the slot's next start.
+
+**PlaylistRise and PlaylistFall** (a playlist that crossfades its cues)
+- Two whole-voice gains, 1.0 at every start and kept within 0.0 and 1.0. Two, as a cue can rise and fall at once, and then they multiply. After the chain, so an effect's tail falls with its voice. At exactly 1.0 and not ramping each costs one look, and the sound is bit for bit what it is without them.
+- They ramp evenly in amplitude, on the ramp's curve or a `ShapedRamp`'s. Each has a shape slot of its own after the `VOICE_SHAPES` ones (`Voice::ramp_playlist`), so Fade cues never take its curve nor it theirs, and `shapeless_ramps` never counts them.
+- They stand still in a pause with every other ramp. A voice that takes over from another starts at 1.0: the engine gives it what the old one had (skill `engine-control`). Not the hand-over crossfade of `VoiceStart`, which is inside the chain.
 
 **Duck and DuckCap** ("duck or boost others")
 - `Duck` is a second whole-voice gain, 1.0 at every start. At exactly 1.0 and not ramping it is skipped, so a voice no cue ducks pays nothing for it. It ramps evenly in dB (`DbParam`); the ramp's curve is not read.

@@ -1534,7 +1534,12 @@ fn ramps_of_many_voices_within_a_block_sound_as_in_blocks_of_one_frame() {
             let kind = if i % 5 == 0 {
                 CommandKind::RampSet {
                     voice: VoiceId(id),
-                    gains: vec![(target, gain), (GainTarget::Duck, 1.0 - gain / 4.0)].into(),
+                    gains: vec![
+                        (target, gain),
+                        (GainTarget::Duck, 1.0 - gain / 4.0),
+                        (GainTarget::PlaylistRise, 1.0 - gain / 5.0),
+                    ]
+                    .into(),
                     fade,
                 }
             } else {
@@ -2187,6 +2192,59 @@ fn a_natural_end_lets_the_effects_ring_under_the_voices_levels() {
     // Halved every 1000 frames, to under -90 dB, and quiet for a while after that.
     assert!((15_000..25_000).contains(&ended), "{ended}");
     assert_eq!(fx.len(), 1);
+}
+
+/// Two voices of the same sound, one falling as the other rises, are the sound itself; an echo falls
+/// with its voice; and a voice told to stay at 1.0 is bit for bit one told nothing.
+#[test]
+fn a_playlists_rise_and_fall_add_up_and_take_the_echoes_with_them() {
+    let sound: Vec<f32> = (0..9000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    let fade = |frames| Fade::new(frames, Curve::SCurve);
+    let (rise, fall) = (GainTarget::PlaylistRise, GainTarget::PlaylistFall);
+    let (out, ..) = scene(9000, |ctl| {
+        start(ctl, 0, 1, source(&sound), 1);
+        start(ctl, 2000, 2, source(&sound[2000..]), 1);
+        ctl.send(2000, ramp(2, rise, 0.0, Fade::NONE));
+        ctl.send(2000, ramp(2, rise, 1.0, fade(3000)));
+        ctl.send(2000, ramp(1, fall, 0.0, fade(3000)));
+    });
+    close_to(&out, &sound);
+
+    let wet = |down: bool| {
+        scene(12_000, |ctl| {
+            let mut v = wet_voice(ctl, 1, &sound[..3000], &[echo()]);
+            v.play_frames = Some(3000);
+            send_start(ctl, 0, v);
+            if down {
+                ctl.send(1000, ramp(1, fall, 0.0, fade(5000)));
+            }
+        })
+        .0
+    };
+    let (still, falling) = (wet(false), wet(true));
+    assert!(still[6000..7000].iter().any(|x| x.abs() > 0.01));
+    let want: Vec<f32> = (still.iter().enumerate())
+        .map(|(i, x)| {
+            let k = (i as u64).saturating_sub(1000);
+            x * ramp_value(1.0, 0.0, k, 5000, Curve::SCurve)
+        })
+        .collect();
+    close_to(&falling, &want);
+
+    let plain = |told: bool| {
+        scene(6000, |ctl| {
+            let mut v = voice(ctl, 1, source(&sound), 1);
+            v.gain = 0.7;
+            send_start(ctl, 10, v);
+            ctl.send(500, ramp(1, GainTarget::Master, 0.3, fade(999)));
+            if told {
+                ctl.send(10, ramp(1, rise, 1.0, Fade::NONE));
+                ctl.send(10, ramp(1, fall, 1.0, Fade::NONE));
+            }
+        })
+        .0
+    };
+    assert!(plain(true) == plain(false));
 }
 
 /// While it only rings a voice can be asked for, has meters and holds its budget; then all of it is
