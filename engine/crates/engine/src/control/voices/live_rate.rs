@@ -4,10 +4,9 @@
 //! stream is made for one rate, so the cue's is made again at the live one, beside the one it has,
 //! which stays until the new one is filled: a start that comes meanwhile has something to go on.
 //!
-//! **A start waits for neither.** From the top it goes on the stream that is filled, at the rate of
-//! that one, and the voice is taken to the live rate as one that plays is (`Voices::set_speed`), a
-//! little over [`MOVE_LEAD`] later. Loaded some way in, the two streams begin at different places
-//! of the file, so it goes on the new one, silent until that has filled.
+//! **A start waits for neither.** With the new stream not filled, or failed, it goes on the one the
+//! cue has, from that one's place in the file and at its rate, and the voice is taken to the live
+//! rate as one that plays is (`Voices::set_speed`), a little over [`MOVE_LEAD`] later.
 
 use super::*;
 
@@ -113,22 +112,14 @@ impl Voices {
         if has.speed == live {
             return;
         }
-        let again = again.filter(|a| {
+        r.again = again.filter(|a| {
+            let stream = &a.ready.stream.handle;
             a.ready.speed == live
                 && a.ready.scale.local_rate() == has.scale.local_rate()
-                && a.ready.stream.handle.error().is_none()
+                && stream.error().is_none()
+                && stream.is_primed()
         });
-        let filled = (again.as_ref()).is_some_and(|a| a.ready.stream.handle.is_primed());
-        let from_the_top = r.offset == 0 || r.file.is_some();
-        if from_the_top && !filled {
-            return;
-        }
-        if again.is_some() {
-            r.again = again;
-            r.take_again();
-        } else {
-            self.prepare_again(id, env);
-        }
+        r.take_again();
     }
 
     /// The speed the sound of run `run`, about to start, starts at: its picture's.

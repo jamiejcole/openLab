@@ -1285,8 +1285,7 @@ fn a_cue_that_waits_starts_where_and_as_its_live_rate_has_it() {
 }
 
 /// The disk does not answer as the live rate comes, and then the start: it is on time all the same, on the
-/// stream there is, and goes over to the live rate once its file can be read. One loaded some way in, where the
-/// two streams would begin at different places, starts silent and is heard there as soon as it is read.
+/// stream there is, and goes over to the live rate once its file can be read.
 #[test]
 fn a_start_does_not_wait_for_the_stream_of_a_live_rate() {
     // From the top, some way in, and in its pre-wait with only what stands by for its start.
@@ -1315,29 +1314,39 @@ fn a_start_does_not_wait_for_the_stream_of_a_live_rate() {
             s.run_holding_prepared(SEC / 10);
             start(&mut s, 1) as usize
         };
-        match at {
-            0.0 => s.run_holding_prepared(SEC / 4),
-            // The stream it plays is the one that is held.
-            _ => s.run_unsettled(SEC / 4),
-        }
+        s.run_holding_prepared(SEC / 4);
         assert_eq!(state(&s, 1), CueState::Running);
         let ch = s.channel(0);
-        if at == 0.0 {
-            plays_at(&ch, went, ch.len(), 0.0, 1.0);
-        } else {
-            assert!(ch.iter().all(|v| *v == 0.0), "another place in the file");
-        }
+        plays_at(&ch, went, ch.len(), at * f64::from(RATE), 1.0);
         release(&path);
         s.run(3 * SEC);
         let ch = s.channel(0);
         assert!((speed_at(&ch, ch.len() - 100) - 2.0).abs() < 0.02);
-        if at == 0.0 {
-            no_step(&ch, went + 100, ch.len() - 1, 2.0);
-        } else {
-            let from = first_nonzero(&ch).unwrap();
-            plays_at(&ch, from + 40, ch.len() - 1, frame(ch[from + 40]), 2.0);
-            assert!((frame(ch[from]) - 32_000.0).abs() < 2.0);
-        }
+        no_step(&ch, went + 100, ch.len() - 1, 2.0);
+        s.run(14 * SEC);
+        assert_eq!(state(&s, 1), CueState::Idle, "it ends with its file");
+        let last = s.channel(0).iter().copied().rfind(|v| *v != 0.0);
+        assert!(frame(last.unwrap()) > 239_000.0, "{at}: cut short");
+    }
+}
+
+/// The file of a loaded cue is gone by the time a live rate comes: the cue still starts on what it has, on
+/// time, and plays on at the rate it had.
+#[test]
+fn a_loaded_cue_whose_live_rate_cannot_be_read_still_plays() {
+    for at in [0.0, 2.0] {
+        let path = wav(&ramp(30 * RATE as usize));
+        let mut s = show(workspace(vec![audio(1, &path, 0)]));
+        load(&mut s, 1, at);
+        s.run(SEC / 4);
+        std::fs::remove_file(&path).unwrap();
+        live_rate(&mut s, 1, 2.0);
+        s.run(SEC / 4);
+        let went = start(&mut s, 1) as usize;
+        s.run(SEC);
+        assert_eq!(state(&s, 1), CueState::Running, "loaded at {at}");
+        let ch = s.channel(0);
+        plays_at(&ch, went, ch.len(), at * f64::from(RATE), 1.0);
     }
 }
 
@@ -1438,7 +1447,7 @@ fn a_cue_at_a_live_rate_keeps_it_on_another_device() {
     assert!((heard - 1.5).abs() < 0.02, "{heard}");
 }
 
-/// A preview has no live rate: it goes on as its cue is saved while the show's run takes one.
+/// A preview has no live rate: it goes on as its cue is saved.
 #[test]
 fn a_preview_takes_no_live_rate() {
     let path = wav(&ramp(20 * RATE as usize));

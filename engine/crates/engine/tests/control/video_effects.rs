@@ -2277,29 +2277,31 @@ fn osc_live_rate_on_a_loaded_cue_is_heard_at_its_start() {
 /// saved rate, and both go over to the live one together.
 #[test]
 fn a_movie_does_not_wait_for_its_sound_at_a_live_rate() {
-    let (mut rig, path) = movie_beside(1.0, false, PlayCount::Endless, Vec::new());
-    let load = TransportAction::Load {
-        cue: id(1),
-        at: 0.0,
-    };
-    rig.s.transport(load);
-    rig.s.run(u64::from(RATE) / 10);
-    gate(&path);
-    osc(&mut rig, "/cue/1/rate/live", &[2.0]);
-    let at = start(&mut rig.s, 1) as usize;
-    rig.s.run_holding_prepared(u64::from(RATE) / 4);
-    let ch = rig.s.channel(0);
-    let on = first_nonzero(&ch[at..]).unwrap();
-    let rate = (movie_frame(ch[at + 1_000]) - movie_frame(ch[at + 500])) / 500.0;
-    assert!((rate - 1.0).abs() < 0.02, "at {rate}");
-    let (heard, seen) = movie_places(&mut rig, at + 1_000);
-    assert!((heard - seen).abs() < 0.02, "heard {heard}, seen {seen}");
-    release(&path);
-    rig.s.run(3 * u64::from(RATE));
-    moves_at(&mut rig, 2.0, "read");
-    let here = rig.s.now() as usize - 200;
-    let (heard, seen) = movie_places(&mut rig, here);
-    let apart = (heard - seen).abs();
-    assert!(apart.min(1.0 - apart) < 0.02, "heard {heard}, seen {seen}");
-    assert!(on < 100, "{on} samples late");
+    for loaded in [0.0, 0.4] {
+        let (mut rig, path) = movie_beside(1.0, false, PlayCount::Endless, Vec::new());
+        let load = TransportAction::Load {
+            cue: id(1),
+            at: loaded,
+        };
+        rig.s.transport(load);
+        rig.s.run(u64::from(RATE) / 10);
+        gate(&path);
+        osc(&mut rig, "/cue/1/rate/live", &[2.0]);
+        let at = start(&mut rig.s, 1) as usize;
+        rig.s.run_holding_prepared(u64::from(RATE) / 4);
+        let ch = rig.s.channel(0);
+        let on = first_nonzero(&ch[at..]).unwrap();
+        let rate = (movie_frame(ch[at + 1_000]) - movie_frame(ch[at + 500])) / 500.0;
+        assert!((rate - 1.0).abs() < 0.02, "at {rate}");
+        let (heard, seen) = movie_places(&mut rig, at + 1_000);
+        assert!((heard - seen).abs() < 0.02, "heard {heard}, seen {seen}");
+        release(&path);
+        rig.s.run(3 * u64::from(RATE));
+        moves_at(&mut rig, 2.0, "read");
+        let here = rig.s.now() as usize - 200;
+        let (heard, seen) = movie_places(&mut rig, here);
+        let apart = (heard - seen).abs();
+        assert!(apart.min(1.0 - apart) < 0.02, "heard {heard}, seen {seen}");
+        assert!(on < 100, "{on} samples late");
+    }
 }

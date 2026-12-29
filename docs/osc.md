@@ -505,8 +505,8 @@ nothing to undo, and it works in Show Mode. Setting needs the **Control** right 
   later, with no jump in the file), and keeps the live value through pauses
   and loops until it ends or is stopped. Its next start is as saved.
 - **A cue that is loaded or in its pre-wait** starts at the live value. A rate is read ahead for it first: started before
-  that is done, it is on time at the rate it had and goes over to the live one as soon as it can; one loaded to a
-  time further in is silent until its sound is read.
+  that is done, it is on time at the rate it had, from the place in its file that it was loaded to, and goes over to the
+  live one as soon as it can.
 - **A live rate and the times**: what is left, the end and what follows the cue go by the live rate, as after an edit
   of the saved one. Switching `preservePitch` leaves it.
 - **A cue at rest** keeps nothing: the message succeeds, and a read gives the saved value.
