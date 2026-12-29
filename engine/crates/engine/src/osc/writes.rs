@@ -6,8 +6,9 @@
 use openlab_core::protocol::WireCueState;
 use openlab_core::{
     ContinueMode, Crosspoint, Cue, CueId, CueKind, CueLevels, CueListId, CueOutput, CueProperty,
-    FillStyle, LevelLimits, LevelParam, MAX_CHANNELS, MAX_CUE_OUTPUTS, NetworkFadeType,
-    NetworkNumberType, NetworkSend, PictureParam, PlayCount, SILENCE_DB, TargetType, Workspace,
+    FillStyle, LevelLimits, LevelParam, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_PLAYBACK_RATE,
+    MIN_PLAYBACK_RATE, NetworkFadeType, NetworkNumberType, NetworkSend, PictureParam, PlayCount,
+    SILENCE_DB, TargetType, Workspace,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -183,6 +184,7 @@ pub fn live_params(field: CueField) -> Option<Vec<LevelParam>> {
     Some(match field {
         CueField::Level(Some(place)) => vec![level_param(place)],
         CueField::SliderLevel(Some(output)) => vec![level_param((0, output))],
+        CueField::Rate => vec![LevelParam::Rate],
         CueField::Opacity => pictures(&[P::Opacity]),
         CueField::Translation => pictures(&[P::TranslationX, P::TranslationY]),
         CueField::TranslationX => pictures(&[P::TranslationX]),
@@ -279,6 +281,7 @@ pub fn live_stepped(ws: &Workspace, field: CueField, now: &Value, by: f64) -> Op
         }
         _ => match live_params(field)?.as_slice() {
             [LevelParam::Picture(param)] => Some(PictureParam::clamp(*param, tidy(now + by))),
+            [LevelParam::Rate] => Some(tidy(now + by).clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE)),
             _ => None,
         },
     }

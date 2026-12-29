@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::devices::{DEV2, DEV2_NAME, map_patch, two_device_show_of};
-use crate::playback_rate::set_fields;
+use crate::playback_rate::{frame, heard_at, plays_at, progress, set_fields};
 use crate::show::process::shell;
 use crate::show::*;
 use openlab_core::protocol::{
@@ -31,7 +31,7 @@ use openlab_core::{
     Workspace,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, Inbox, OscAnswer, reply_channel};
+use openlab_engine::control::{Control, ControlConfig, Inbox, OscAnswer, reply_channel};
 use openlab_engine::osc::{Here, OverrideSwitch, parse_address};
 use openlab_engine::stage::{StageHostConfig, WriterGate};
 use serde_json::json;
@@ -1811,6 +1811,14 @@ fn a_movie_paused_and_resumed_late_goes_on_with_its_sound() {
 /// A second of a movie, played `last` times, whose sound names its frames, half a second into
 /// playing at `rate`, its pitch kept or not; its file can be gated.
 fn rated_movie(rate: f64, keep: bool, last: PlayCount) -> (Rig, PathBuf) {
+    let (mut rig, path) = movie_beside(rate, keep, last, Vec::new());
+    start(&mut rig.s, 1);
+    rig.s.run(u64::from(RATE) / 2);
+    (rig, path)
+}
+
+/// That movie at rest, as cue 1, with cues of `others` after it.
+fn movie_beside(rate: f64, keep: bool, last: PlayCount, others: Vec<Cue>) -> (Rig, PathBuf) {
     let ramp = include_bytes!("../../../audio/tests/fixtures/ramp.m4a");
     let path = file("m4a", ramp);
     let mut movie = video_cue(1, &path, json!([]));
@@ -1822,7 +1830,8 @@ fn rated_movie(rate: f64, keep: bool, last: PlayCount) -> (Rig, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let (gate, clock) = (WriterGate::default(), HandClock::new());
     let built = status(None, EffectsState::Drawn, None);
-    let (ws, mut c) = staged(vec![movie], dir.path(), true, &built, &gate, &clock);
+    let cues = std::iter::once(movie).chain(others).collect();
+    let (ws, mut c) = staged(cues, dir.path(), true, &built, &gate, &clock);
     c.streamer.before_open = gated_open;
     let mut rig = Rig {
         s: show_with(ws, c),
@@ -1833,8 +1842,6 @@ fn rated_movie(rate: f64, keep: bool, last: PlayCount) -> (Rig, PathBuf) {
     };
     rig.up();
     rig.s.settle_media();
-    start(&mut rig.s, 1);
-    rig.s.run(u64::from(RATE) / 2);
     (rig, path)
 }
 
@@ -1884,13 +1891,21 @@ fn a_playing_movie_follows_its_rate_from_any_rate_and_with_the_pitch_switch() {
 
 /// A message of a remote's for a cue; what it is told of a value it asks for.
 fn osc(rig: &mut Rig, address: &str, args: &[f64]) -> Option<serde_json::Value> {
+    remote(rig.s.control_mut(), address, args)
+}
+
+pub(super) fn remote(
+    control: &mut Control,
+    address: &str,
+    args: &[f64],
+) -> Option<serde_json::Value> {
     let (reply, mut told) = reply_channel();
     let answer = OscAnswer::default();
     let here = Here {
         address: parse_address(address).unwrap().address,
         args: args.iter().map(|v| rosc::OscType::Double(*v)).collect(),
     };
-    rig.s.deliver(Inbox::OscHere {
+    control.handle(Inbox::OscHere {
         doc: DocId(0),
         id: RequestId(77),
         here: Box::new(here),
@@ -2121,4 +2136,170 @@ fn an_end_or_a_slice_edited_with_a_movies_rate_is_followed_too() {
             assert!((last - turn).abs() < 0.05, "{why}: turned at {last}");
         }
     }
+}
+
+/// Where in the movie its sound and its picture are on output sample `at`, in seconds of a pass: the picture
+/// by the plan it was last told.
+fn movie_places(rig: &mut Rig, at: usize) -> (f64, f64) {
+    let heard = movie_frame(rig.s.channel(0)[at]) / f64::from(RATE);
+    let sent = rig.sent();
+    let (began, offset, rate) = (sent.iter().rev())
+        .find_map(|m| match m {
+            ToStage::Play {
+                at,
+                offset,
+                plan,
+                glide,
+                ..
+            } => {
+                let rate = (glide.as_ref()).map_or(plan[0].speed, |g| g.to);
+                Some((*at, *offset, rate))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let on = (at as f64 - began as f64) / f64::from(RATE);
+    (heard, (offset + on * rate).rem_euclid(1.0))
+}
+
+/// The flow "a live rate of a playing Audio and Video cue": sound and picture follow at once and together,
+/// the times told and the ends go by it, the show keeps what it has, and the next start is as saved.
+#[test]
+fn osc_live_rate_leaves_the_show_alone() {
+    const SEC: u64 = RATE as u64;
+    let plays = PlayCount::Times(std::num::NonZeroU32::new(8).unwrap());
+    let tune = wav(&ramp(10 * RATE as usize));
+    let (mut rig, _) = movie_beside(1.0, false, plays, vec![audio(2, &tune, 1)]);
+    let doc = |rig: &Rig| rig.s.control().doc(DocId(0)).unwrap().snapshot();
+    let before = doc(&rig);
+    assert!(!before.document.dirty);
+    start(&mut rig.s, 1);
+    let at = start(&mut rig.s, 2) as usize;
+    rig.s.run(SEC / 2);
+    let set = rig.s.now() as usize;
+    for n in [1, 2] {
+        osc(&mut rig, &format!("/cue/{n}/rate/live"), &[1.25]);
+        osc(&mut rig, &format!("/cue/{n}/rate/+/0.25/live"), &[]);
+        let told = osc(&mut rig, &format!("/cue/{n}/rate/live"), &[]);
+        assert_eq!(told, Some(json!(1.5)));
+    }
+    rig.s.run(SEC);
+    moves_at(&mut rig, 1.5, "live");
+    let here = rig.s.now() as usize - 200;
+    let (heard, seen) = movie_places(&mut rig, here);
+    assert!((heard - seen).abs() < 0.02, "heard {heard}, seen {seen}");
+    let ch = rig.s.channel(1);
+    plays_at(&ch, at, set, 0.0, 1.0);
+    let on = heard_at(&ch, set, 1.5);
+    assert!(on - set < 1200, "heard {} samples later", on - set);
+    plays_at(&ch, on + 200, ch.len() - 1, frame(ch[on + 200]), 1.5);
+
+    let (place, _, left) = progress(&mut rig.s, 2);
+    assert!((left - (10.0 - place) / 1.5).abs() < 0.02, "{left} left");
+    rig.s.run(SEC / 10);
+    // Eight passes, one second and a bit of them played by now.
+    let (_, _, movie_left) = progress(&mut rig.s, 1);
+    let passes = 8.0 - (0.5 + 1.1 * 1.5);
+    assert!(
+        (movie_left - passes / 1.5).abs() < 0.06,
+        "{movie_left} left"
+    );
+    // Both were at the saved rate up to `on`.
+    for (n, long) in [(1, 8 * SEC), (2, 10 * SEC)] {
+        let ends = on as f64 + (long as f64 - (on - at) as f64) / 1.5;
+        let ended = run_until_idle(&mut rig.s, id(n), 10 * SEC) as f64;
+        assert!((ended - ends).abs() < 300.0, "{n}: {ended}, not {ends}");
+    }
+
+    rig.s.run(SEC / 4);
+    let after = doc(&rig);
+    assert_eq!(after.workspace, before.workspace);
+    assert_eq!(after.revision, before.revision);
+    assert!(!after.document.dirty && !after.document.can_undo);
+    // At rest it is not kept either.
+    osc(&mut rig, "/cue/2/rate/live", &[3.0]);
+    assert_eq!(osc(&mut rig, "/cue/2/rate/live", &[]), Some(json!(1.0)));
+    let again = start(&mut rig.s, 2) as usize;
+    start(&mut rig.s, 1);
+    rig.s.run(SEC);
+    let ch = rig.s.channel(1);
+    plays_at(&ch, again, ch.len(), 0.0, 1.0);
+    assert!((heard_rate(&rig) - 1.0).abs() < 0.02);
+    assert_eq!(rig.s.stalls(), 0);
+}
+
+/// The flow "a live rate of a loaded cue": it plays at that rate from its first sample, a movie's picture too.
+#[test]
+fn osc_live_rate_on_a_loaded_cue_is_heard_at_its_start() {
+    let tune = wav(&ramp(10 * RATE as usize));
+    let others = vec![audio(2, &tune, 1)];
+    let (mut rig, _) = movie_beside(1.0, false, PlayCount::Endless, others);
+    for n in [1, 2] {
+        let load = TransportAction::Load {
+            cue: id(n),
+            at: 0.0,
+        };
+        rig.s.transport(load);
+    }
+    rig.s.run(u64::from(RATE) / 10);
+    for n in [1, 2] {
+        let address = format!("/cue/{n}/rate/live");
+        osc(&mut rig, &address, &[2.0]);
+        assert_eq!(osc(&mut rig, &address, &[]), Some(json!(2.0)));
+    }
+    rig.s.run(u64::from(RATE) / 10);
+    start(&mut rig.s, 1);
+    let at = start(&mut rig.s, 2) as usize;
+    rig.s.run(u64::from(RATE) / 4);
+    let ch = rig.s.channel(1);
+    let on = heard_at(&ch, at + 40, 2.0) - at;
+    assert!(
+        on < 60,
+        "heard at the live rate {on} samples after the start"
+    );
+    plays_at(&ch, at + 40, ch.len() - 1, 80.0, 2.0);
+    let movie = rig.s.channel(0);
+    let from = at + first_nonzero(&movie[at..]).unwrap();
+    let rate = (movie_frame(movie[from + 400]) - movie_frame(movie[from + 100])) / 300.0;
+    assert!(
+        (rate - 2.0).abs() < 0.05,
+        "the movie is first heard at {rate}"
+    );
+    let sent = rig.sent();
+    let first = (sent.iter()).find_map(|m| match m {
+        ToStage::Play { plan, .. } => Some(plan[0].speed),
+        _ => None,
+    });
+    assert_eq!(first, Some(2.0), "the picture's first plan");
+}
+
+/// A movie started before its sound could be read at the live rate starts on time, picture and sound at the
+/// saved rate, and both go over to the live one together.
+#[test]
+fn a_movie_does_not_wait_for_its_sound_at_a_live_rate() {
+    let (mut rig, path) = movie_beside(1.0, false, PlayCount::Endless, Vec::new());
+    let load = TransportAction::Load {
+        cue: id(1),
+        at: 0.0,
+    };
+    rig.s.transport(load);
+    rig.s.run(u64::from(RATE) / 10);
+    gate(&path);
+    osc(&mut rig, "/cue/1/rate/live", &[2.0]);
+    let at = start(&mut rig.s, 1) as usize;
+    rig.s.run_holding_prepared(u64::from(RATE) / 4);
+    let ch = rig.s.channel(0);
+    let on = first_nonzero(&ch[at..]).unwrap();
+    let rate = (movie_frame(ch[at + 1_000]) - movie_frame(ch[at + 500])) / 500.0;
+    assert!((rate - 1.0).abs() < 0.02, "at {rate}");
+    let (heard, seen) = movie_places(&mut rig, at + 1_000);
+    assert!((heard - seen).abs() < 0.02, "heard {heard}, seen {seen}");
+    release(&path);
+    rig.s.run(3 * u64::from(RATE));
+    moves_at(&mut rig, 2.0, "read");
+    let here = rig.s.now() as usize - 200;
+    let (heard, seen) = movie_places(&mut rig, here);
+    let apart = (heard - seen).abs();
+    assert!(apart.min(1.0 - apart) < 0.02, "heard {heard}, seen {seen}");
+    assert!(on < 100, "{on} samples late");
 }

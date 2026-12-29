@@ -171,7 +171,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/active/{verb}` | as the verb | every running cue: a read answers per cue, a write or action reaches each (Q359) |
 | any other address | none | `error` (`unknown_address`). A cue has no OSC address of its own (QLab 5 starts a cue by number or id); an `osc` key in an older show's triggers is ignored |
 
-Not implemented: Fade cues' levels, slices, `/live` of anything but levels, opacity, translation and scale (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
+Not implemented: Fade cues' levels, slices, `/live` of anything but levels, rate, opacity, translation and scale (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
 
 - A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, at once; an edit the engine refuses later gets its `error` then (`tell_refused`).
 - A refused change to a cue's property is counted (`writes_refused`) and named in the 10 s problems warning; refused reads are not, as a remote polls words openLab lacks.
@@ -184,7 +184,7 @@ Not implemented: Fade cues' levels, slices, `/live` of anything but levels, opac
 - `Verb::Live(field)` and `Verb::Step { live: true }`; `CueField::is_live` lists the fields, `writes::live_params` what each sets. `verb_of` takes the last part off first, so `/live/+` is unknown; `colorName/live` is a plain read of its own.
 - **Only the control loop knows them**: reads and writes go there as `Here` with the cue's id, one for each cue of a pattern. The copy only says whether the cue has the value (`OscShow::live_value`). `Standing` answers from `CueEngine::live_values` over the saved value.
 - **A write is `Input::SetLive`** (skill `cue-engine`, `fade-levels.md`), never a `Command`: no history, unsaved mark or broadcast. Show Mode allows it. What the cue engine has no run for, it drops: `ok`.
-- Any finite number is taken and held at the limit (`writes::live_stepped`, and the cue engine again).
+- Any finite number is taken and held at the limit (`writes::live_stepped`, and the cue engine again); a rate that is 0 or less is an `error`, as a saved one is (`rate_arg`), and a step of it stops at the lowest.
 - **Rights:** a write needs Control and not Edit; a read View or Control (`is_allowed`).
 - **A read is answered as an edit is** (`OscAnswer`, `tell_done`): at most `MAX_WORDS_WAITING` of them unanswered (`reads`) and 100 ms of them at once (`Engine::osc_reads`), both apart from the edits' so that a View peer refuses nobody's save. Past either: `error` with a reason. Each cue of a pattern answers under its own address (`own_path`).
 - **A pattern's read is a heavy query**: it is sent on only when no input waits, or a few a second would keep a GO out for good, and it stops at the first cue there is no room for.

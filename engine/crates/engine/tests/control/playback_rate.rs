@@ -14,6 +14,7 @@
 use crate::devices::{DEV2_NAME, map_patch, on_both, two_device_show};
 use crate::show::device::DeviceShow;
 use crate::show::*;
+use crate::video_effects::remote;
 use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction, WireWarning};
 use openlab_core::{Command, Cue, CueKind, CueProperty, CueState, DevampMode, FadeCurve, FadeSpec};
 use openlab_engine::control::offline::OfflineShow;
@@ -79,12 +80,12 @@ fn hz(x: &[f32]) -> f64 {
 }
 
 /// The file frame a ramp sample names (sample `i` of `ramp` is `(i + 1) / 2^20`).
-fn frame(v: f32) -> f64 {
+pub(super) fn frame(v: f32) -> f64 {
     f64::from(v) * 1_048_576.0 - 1.0
 }
 
 /// Output samples `from..to` play the ramp file from frame `first` on, `rate` frames a sample.
-fn plays_at(ch: &[f32], from: usize, to: usize, first: f64, rate: f64) {
+pub(super) fn plays_at(ch: &[f32], from: usize, to: usize, first: f64, rate: f64) {
     for (i, v) in ch[from..to].iter().enumerate() {
         let (got, want) = (frame(*v), first + i as f64 * rate);
         assert!(
@@ -306,7 +307,7 @@ pub(super) fn rate_fade(n: u128, to: f64, seconds: f64, stop: bool) -> Cue {
 }
 
 /// Frames of the ramp file played per sample around sample `at`.
-fn speed_at(ch: &[f32], at: usize) -> f64 {
+pub(super) fn speed_at(ch: &[f32], at: usize) -> f64 {
     (frame(ch[at + 40]) - frame(ch[at - 40])) / 80.0
 }
 
@@ -729,7 +730,7 @@ fn stems_resumed_during_a_rate_fade_stay_together_when_a_file_opens_late() {
 }
 
 /// The sample from which the ramp file is heard at `rate`, from sample `from` on.
-fn heard_at(ch: &[f32], from: usize, rate: f64) -> usize {
+pub(super) fn heard_at(ch: &[f32], from: usize, rate: f64) -> usize {
     (from..ch.len() - 41)
         .find(|&i| (speed_at(ch, i) - rate).abs() < 0.05)
         .unwrap_or_else(|| panic!("never heard at {rate}"))
@@ -737,7 +738,7 @@ fn heard_at(ch: &[f32], from: usize, rate: f64) -> usize {
 
 /// The place in the ramp file never steps from sample `from` to `to`: each sample is at most
 /// `fastest` frames on from the one before it, and what a crossfade to it from half that adds.
-fn no_step(ch: &[f32], from: usize, to: usize, fastest: f64) {
+pub(super) fn no_step(ch: &[f32], from: usize, to: usize, fastest: f64) {
     for i in from..to {
         let on = frame(ch[i + 1]) - frame(ch[i]);
         assert!(
@@ -757,7 +758,7 @@ fn undo(s: &mut OfflineShow) {
 }
 
 /// The latest progress told of cue `n`: its place in the file, elapsed and remaining.
-fn progress(s: &mut OfflineShow, n: u128) -> (f64, f64, f64) {
+pub(super) fn progress(s: &mut OfflineShow, n: u128) -> (f64, f64, f64) {
     let item = |m: &ServerMessage| match m {
         ServerMessage::Progress { items, .. } => items.iter().find(|i| i.cue == id(n)).cloned(),
         _ => None,
@@ -1160,5 +1161,332 @@ fn a_loop_taken_to_another_rate_and_back_is_as_long_as_it_was() {
     assert!(wraps.len() > 2);
     for pass in wraps.windows(2) {
         assert_eq!(pass[1] - pass[0], 7440);
+    }
+}
+
+/// The rate of cue `n` set for the moment.
+fn live_rate(s: &mut OfflineShow, n: u128, rate: f64) {
+    remote(s.control_mut(), &format!("/cue/{n}/rate/live"), &[rate]);
+}
+
+fn load(s: &mut OfflineShow, n: u128, at: f64) {
+    s.transport(TransportAction::Load { cue: id(n), at });
+}
+
+/// A live rate holds through a pause, one set in it too, a loop's passes, a seek, and edits of anything but
+/// the saved rate, which takes it over. A second trigger that restarts the cue has the saved rate again.
+#[test]
+fn a_live_rate_holds_until_the_run_or_an_edit_of_the_rate_ends_it() {
+    let path = wav(&ramp(4 * RATE as usize));
+    let mut c = with_counts(audio(1, &path, 0), &[], openlab_core::PlayCount::Endless);
+    c.second_trigger = openlab_core::SecondTrigger::HardStopAndRestart;
+    let mut s = show(workspace(vec![c]));
+    start(&mut s, 1);
+    s.run(SEC / 4);
+    live_rate(&mut s, 1, 2.0);
+    let speed = |s: &OfflineShow| {
+        let ch = s.channel(0);
+        speed_at(&ch, ch.len() - 100)
+    };
+    let hears = |s: &mut OfflineShow, frames, want: f64, why: &str| {
+        s.run(frames);
+        let heard = speed(s);
+        assert!((heard - want).abs() < 0.02, "{why}: {heard}");
+    };
+    hears(&mut s, SEC / 2, 2.0, "live");
+    hears(&mut s, 2 * SEC, 2.0, "the next pass");
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(SEC / 4);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    hears(&mut s, SEC / 8, 2.0, "resumed");
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(SEC / 4);
+    live_rate(&mut s, 1, 1.5);
+    s.run(SEC / 4);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    hears(&mut s, SEC / 8, 1.5, "set while paused");
+    s.transport(TransportAction::Seek {
+        cue: id(1),
+        position: 1.0,
+    });
+    hears(&mut s, SEC / 4, 1.5, "moved in its file");
+    set_fields(
+        &mut s,
+        1,
+        serde_json::json!({ "fade_out": { "duration": 0.1, "curve": "linear" } }),
+    );
+    hears(&mut s, SEC / 4, 1.5, "something else edited");
+    set_fields(&mut s, 1, serde_json::json!({ "preserve_pitch": true }));
+    s.run(SEC / 4);
+    let told = remote(s.control_mut(), "/cue/1/rate/live", &[]);
+    assert_eq!(told, Some(serde_json::json!(1.5)), "the pitch switched");
+    set_fields(&mut s, 1, serde_json::json!({ "preserve_pitch": false }));
+    hears(&mut s, SEC / 4, 1.5, "and back");
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 0.5 }));
+    hears(&mut s, SEC / 2, 0.5, "the saved rate edited");
+    live_rate(&mut s, 1, 3.0);
+    hears(&mut s, SEC / 4, 3.0, "live again");
+    start(&mut s, 1);
+    hears(&mut s, SEC / 4, 0.5, "started again");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Loaded to a time, a cue starts that long into its action at the live rate, whichever came first. A live rate
+/// set in its pre-wait, or on one loaded into its pre-wait, is there with the first sample; one that is
+/// stopped before it sounds leaves no stream behind.
+#[test]
+fn a_cue_that_waits_starts_where_and_as_its_live_rate_has_it() {
+    let path = wav(&ramp(20 * RATE as usize));
+    let mut waits = audio(2, &path, 0);
+    waits.pre_wait = 0.5;
+    let mut s = show(workspace(vec![audio(1, &path, 0), waits]));
+    s.run(BLOCK);
+    let streams = s.control().open_streams();
+    for again in [false, true] {
+        load(&mut s, 1, 2.0);
+        live_rate(&mut s, 1, 2.0);
+        s.run(SEC / 4);
+        if again {
+            load(&mut s, 1, 3.0);
+            s.run(SEC / 4);
+        }
+        let at = start(&mut s, 1) as usize;
+        s.run(SEC / 4);
+        let first = if again { 48_000.0 } else { 32_000.0 };
+        plays_at(&s.channel(0), at + 40, at + 1_900, first + 80.0, 2.0);
+        s.transport(TransportAction::HardStopAll);
+        s.run(SEC / 4);
+    }
+    for loaded in [false, true] {
+        if loaded {
+            load(&mut s, 2, 0.1);
+        }
+        let went = start(&mut s, 2) as usize;
+        s.run(SEC / 10);
+        live_rate(&mut s, 2, 0.5);
+        s.run(SEC);
+        let at = went + if loaded { 3_200 } else { 4_000 };
+        let ch = s.channel(0);
+        assert!(ch[went..at].iter().all(|v| *v == 0.0), "{loaded}: early");
+        plays_at(&ch, at + 80, ch.len() - 1, 40.0, 0.5);
+        s.transport(TransportAction::HardStopAll);
+        s.run(SEC / 4);
+    }
+    start(&mut s, 2);
+    live_rate(&mut s, 2, 0.5);
+    s.run(SEC / 10);
+    s.transport(TransportAction::HardStopAll);
+    s.run(SEC);
+    assert!(
+        s.wait_for(|c| c.open_streams() == streams),
+        "a stream is left"
+    );
+    assert_eq!(s.stalls(), 0);
+}
+
+/// The disk does not answer as the live rate comes, and then the start: it is on time all the same, on the
+/// stream there is, and goes over to the live rate once its file can be read. One loaded some way in, where the
+/// two streams would begin at different places, starts silent and is heard there as soon as it is read.
+#[test]
+fn a_start_does_not_wait_for_the_stream_of_a_live_rate() {
+    // From the top, some way in, and in its pre-wait with only what stands by for its start.
+    for (at, waits) in [(0.0, false), (2.0, false), (0.0, true)] {
+        let path = wav(&ramp(30 * RATE as usize));
+        let mut first = audio(1, &path, 0);
+        first.pre_wait = if waits { 0.2 } else { 0.0 };
+        let ws = workspace(vec![first]);
+        let mut c = config(&ws);
+        c.prime_cues = usize::from(waits);
+        c.streamer.before_open = gated_open;
+        let mut s = show_with(ws, c);
+        s.run(SEC / 10);
+        let go = s.now() as usize;
+        if waits {
+            start(&mut s, 1);
+        } else {
+            load(&mut s, 1, at);
+        }
+        s.run(SEC / 10);
+        gate(&path);
+        live_rate(&mut s, 1, 2.0);
+        let went = if waits {
+            go + 1_600
+        } else {
+            s.run_holding_prepared(SEC / 10);
+            start(&mut s, 1) as usize
+        };
+        match at {
+            0.0 => s.run_holding_prepared(SEC / 4),
+            // The stream it plays is the one that is held.
+            _ => s.run_unsettled(SEC / 4),
+        }
+        assert_eq!(state(&s, 1), CueState::Running);
+        let ch = s.channel(0);
+        if at == 0.0 {
+            plays_at(&ch, went, ch.len(), 0.0, 1.0);
+        } else {
+            assert!(ch.iter().all(|v| *v == 0.0), "another place in the file");
+        }
+        release(&path);
+        s.run(3 * SEC);
+        let ch = s.channel(0);
+        assert!((speed_at(&ch, ch.len() - 100) - 2.0).abs() < 0.02);
+        if at == 0.0 {
+            no_step(&ch, went + 100, ch.len() - 1, 2.0);
+        } else {
+            let from = first_nonzero(&ch).unwrap();
+            plays_at(&ch, from + 40, ch.len() - 1, frame(ch[from + 40]), 2.0);
+            assert!((frame(ch[from]) - 32_000.0).abs() < 2.0);
+        }
+    }
+}
+
+/// A fader's flood on a cue that plays and on one that is loaded: the last is what is heard, with one stream
+/// read ahead for each, and a stop in the middle of it leaves neither a sound nor a stream.
+#[test]
+fn a_flood_of_live_rates_settles_on_the_last_with_one_stream_ahead() {
+    let path = wav(&ramp(60 * RATE as usize));
+    let mut s = show(workspace(vec![audio(1, &path, 0), audio(2, &path, 1)]));
+    s.run(SEC / 10);
+    let idle = s.control().open_streams();
+    for stopped in [
+        None,
+        Some(TransportAction::StopAll),
+        Some(TransportAction::PANIC),
+    ] {
+        start(&mut s, 1);
+        load(&mut s, 2, 0.0);
+        s.run(SEC / 4);
+        let mut most = 0;
+        for i in 1..=100 {
+            for n in [1, 2] {
+                live_rate(&mut s, n, 1.0 + f64::from(i) / 100.0);
+            }
+            if i % 3 == 0 {
+                s.run(BLOCK);
+                most = most.max(s.control().open_streams());
+            }
+        }
+        // What plays, what takes over and what fades out; what is loaded and what is to be; and the
+        // cues' next starts primed.
+        assert!(most <= 7, "{most} streams at once");
+        if let Some(stop) = stopped {
+            s.transport(stop);
+            s.run(4 * SEC);
+            let ch = s.channel(0);
+            assert!(ch[ch.len() - 200..].iter().all(|v| *v == 0.0));
+        } else {
+            let at = start(&mut s, 2) as usize;
+            s.run(SEC / 2);
+            let (a, b) = (s.channel(0), s.channel(1));
+            assert!((speed_at(&a, a.len() - 100) - 2.0).abs() < 0.02);
+            assert!((speed_at(&b, b.len() - 100) - 2.0).abs() < 0.02);
+            assert!(first_nonzero(&b[at..]).unwrap() < 3, "on time");
+            s.transport(TransportAction::HardStopAll);
+            s.run(SEC / 4);
+        }
+        assert!(s.wait_for(|c| c.open_streams() == idle), "a stream is left");
+    }
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Stems set by one pattern stay together to the sample, playing and loaded.
+#[test]
+fn stems_given_a_live_rate_together_stay_together() {
+    let files: Vec<_> = (0..2).map(|_| wav(&ramp(10 * RATE as usize))).collect();
+    let stem = |n: usize| audio(n as u128 + 1, &files[n], n as u32);
+    for loaded in [false, true] {
+        let mode = openlab_core::GroupMode::Timeline;
+        let children = vec![stem(0), stem(1)];
+        let mut s = show(workspace(vec![cue(9, CueKind::Group { mode, children })]));
+        if loaded {
+            load(&mut s, 9, 0.0);
+        } else {
+            start(&mut s, 9);
+        }
+        s.run(SEC);
+        live_rate(&mut s, 1, 1.5);
+        live_rate(&mut s, 2, 1.5);
+        s.run(SEC / 4);
+        if loaded {
+            start(&mut s, 9);
+        }
+        s.run(SEC);
+        let (a, b) = (s.channel(0), s.channel(1));
+        assert!((speed_at(&a, a.len() - 100) - 1.5).abs() < 0.02);
+        assert!(a == b, "loaded: {loaded}");
+    }
+}
+
+/// The device of a cue at a live rate changes: the sound goes on on the other at that rate.
+#[test]
+fn a_cue_at_a_live_rate_keeps_it_on_another_device() {
+    let path = wav(&ramp(20 * RATE as usize));
+    let mut s = two_device_show(vec![audio(1, &path, 0)]);
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.run(SEC / 2);
+    remote(s.control_mut(), "/cue/1/rate/live", &[1.5]);
+    s.run(SEC / 2);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(SEC);
+    let both = on_both(&s);
+    let there: Vec<f32> = both.iter().map(|&(_, b)| b).collect();
+    let heard = speed_at(&there, there.len() - 100);
+    assert!((heard - 1.5).abs() < 0.02, "{heard}");
+}
+
+/// A preview has no live rate: it goes on as its cue is saved while the show's run takes one.
+#[test]
+fn a_preview_takes_no_live_rate() {
+    let path = wav(&ramp(20 * RATE as usize));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
+    s.run(SEC / 4);
+    live_rate(&mut s, 1, 2.0);
+    s.run(SEC / 2);
+    let ch = s.channel(0);
+    assert!((speed_at(&ch, ch.len() - 100) - 1.0).abs() < 0.02);
+}
+
+/// Many loaded cues given a live rate by one pattern are made ready a few at a time, so a cue started
+/// meanwhile has its stream; all are at the rate in the end.
+#[test]
+fn many_loaded_cues_given_a_live_rate_are_made_ready_a_few_at_a_time() {
+    let path = wav(&ramp(20 * RATE as usize));
+    let ws = workspace((1..=20).map(|n| audio(n, &path, 0)).collect());
+    let mut c = config(&ws);
+    c.prime_cues = 0;
+    c.streamer.before_open = gated_open;
+    let mut s = show_with(ws, c);
+    for n in 1..=20 {
+        load(&mut s, n, 0.0);
+    }
+    s.run(SEC / 10);
+    let loaded = s.control().open_streams();
+    gate(&path);
+    for n in 1..=20 {
+        live_rate(&mut s, n, 2.0);
+    }
+    s.run_holding_prepared(SEC / 2);
+    let beside = s.control().open_streams() - loaded;
+    assert!((1..=8).contains(&beside), "{beside} streams beside");
+    release(&path);
+    s.run(SEC / 2);
+    assert!(
+        s.wait_for(|c| c.open_streams() == loaded),
+        "a stream is left"
+    );
+    for n in [1, 20] {
+        let at = start(&mut s, n) as usize;
+        s.run(SEC / 4);
+        plays_at(&s.channel(0), at + 40, at + 1_900, 80.0, 2.0);
+        s.transport(TransportAction::HardStop { cue: id(n) });
+        s.run(SEC / 4);
     }
 }

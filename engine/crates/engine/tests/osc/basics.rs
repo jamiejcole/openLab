@@ -4168,6 +4168,8 @@ fn classified() -> Vec<(OscMessage, OscRight)> {
         (msg("/cue/1/preWait/+", vec![OscType::Int(1)]), Edit),
         (msg("/cue/*/level/0/1/-/2", vec![]), Edit),
         (msg("/cue/1/level/0/1/live", vec![]), View),
+        (msg("/cue/1/rate/live", vec![]), View),
+        (msg("/cue/1/rate/live", vec![OscType::Int(1)]), Control),
         (msg("/cue/1/level/live", vec![OscType::Int(0); 2]), View),
         (msg("/cue/1/level/0/1/live", vec![OscType::Int(1)]), Control),
         (
@@ -6155,8 +6157,21 @@ fn a_live_value_is_the_control_loops_and_no_command() {
         }
         assert_eq!(one_input(&mut osc, &show, addr, args), live(db), "{addr}");
     }
+    show.props.insert((CUE_1, "rate"), json!(1.0));
+    for (to, held) in [(1.5, 1.5), (1000.0, 33.0), (0.001, 0.03)] {
+        let input = one_input(
+            &mut osc,
+            &show,
+            "/cue/1/rate/live",
+            vec![OscType::Double(to)],
+        );
+        let values = vec![(openlab_core::LevelParam::Rate, held)];
+        assert_eq!(input, OscInput::Live { cue: CUE_1, values });
+    }
     show.behind = true;
     for (addr, args, asks) in [
+        ("/cue/1/rate/live", vec![], true),
+        ("/cue/1/rate/live", vec![OscType::Int(2)], false),
         ("/cue/1/level/0/1/live", vec![], true),
         (
             "/cue/1/level/live",
@@ -6176,7 +6191,10 @@ fn a_live_value_is_the_control_loops_and_no_command() {
         ("/cue/2.5/level/0/1/live", vec![OscType::Int(-7)]),
         ("/cue/1/level/0/1/live/+", vec![OscType::Int(1)]),
         ("/cue/1/preWait/live", vec![]),
-        ("/cue/1/rate/live", vec![OscType::Int(1)]),
+        ("/cue/1/rate/live", vec![OscType::Int(0)]),
+        ("/cue/1/rate/live", vec![OscType::Int(-1)]),
+        ("/cue/1/rate/live", vec![s("fast")]),
+        ("/cue/1/rate/live", vec![OscType::Int(1); 2]),
         ("/cue/1/translation/live", vec![OscType::Int(1)]),
         ("/cue/1/preWait/+/live", vec![OscType::Int(1)]),
         ("/cue/1/level/0/1/live", vec![OscType::Float(f32::INFINITY)]),

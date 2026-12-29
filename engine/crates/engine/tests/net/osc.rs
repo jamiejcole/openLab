@@ -8214,6 +8214,10 @@ async fn a_flood_of_live_values_leaves_time_for_a_go() {
         for m in [
             msg("/cue/1/level/0/0/live", to),
             msg("/cue/1/level/0/0/-/0.5/live", vec![]),
+            msg(
+                "/cue/1/rate/live",
+                vec![OscType::Float(1.0 + (n % 5) as f32)],
+            ),
         ] {
             flood.extend(slip_encode(&encode_message(&m).unwrap()));
         }
@@ -8224,7 +8228,7 @@ async fn a_flood_of_live_values_leaves_time_for_a_go() {
     tokio::io::AsyncWriteExt::write_all(&mut stream, &flood)
         .await
         .unwrap();
-    real.sent.fetch_add(2 * 500 + 2, SeqCst);
+    real.sent.fetch_add(3 * 500 + 2, SeqCst);
     real.all_sent_on().await;
     drop(held);
     assert_eq!(runs(&real).await.0, [id(9)]);
