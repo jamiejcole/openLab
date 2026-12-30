@@ -1723,6 +1723,8 @@ final class RemoteShowTests: XCTestCase {
         try laptop.pressSpace()
         try laptop.pressSpace()
         await assertEventually("both are told") { self.refusal(remote) == loc("collab.refused.go_outdated") }
+        // The host's window may hear of it all later than the remote one.
+        await host.store.client.sendAndWait()
         XCTAssertEqual(host.store.engineHeads[list], act)
         XCTAssertNotEqual(host.store.cueStates[act]?.state, .running)
         XCTAssertEqual(host.store.cueStates[intro]?.state, .running, "once, and not stopped")

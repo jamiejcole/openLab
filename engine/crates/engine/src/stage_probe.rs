@@ -130,6 +130,10 @@ mod tests {
 
     use super::*;
 
+    /// For a stand-in that answers: macOS looks through each new program before its first run, which
+    /// takes a busy computer many seconds.
+    const AMPLE: Duration = Duration::from_secs(60);
+
     /// A stand-in probe program running `body` as a shell script, and a file to probe.
     fn stand_in(body: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -153,16 +157,16 @@ mod tests {
         let (_dir, program, file) = stand_in(
             r#"echo '{"type":"video","codec":"h264","width":1920,"height":1080,"fps":25.0,"duration":2.0}'"#,
         );
-        let report = probe_file(&program, &file, Duration::from_secs(10)).unwrap();
+        let report = probe_file(&program, &file, AMPLE).unwrap();
         assert!(matches!(report, ProbeReport::Video { width: 1920, .. }));
         let gone = file.with_file_name("gone.mov");
         assert!(matches!(
-            probe_file(&program, &gone, Duration::from_secs(10)),
+            probe_file(&program, &gone, AMPLE),
             Err(MediaError::NotFound(_))
         ));
         let folder = file.with_file_name("");
         assert!(matches!(
-            probe_file(&program, &folder, Duration::from_secs(10)),
+            probe_file(&program, &folder, AMPLE),
             Err(MediaError::NotAFile(_))
         ));
     }
@@ -174,10 +178,10 @@ mod tests {
     fn an_answer_is_read_though_another_process_keeps_the_output_open() {
         let _serial = crate::diag::run_marker::tests::serialize_spawn_and_lock_release();
         let (_dir, program, file) = stand_in(
-            r#"sleep 10 &
+            r#"sleep 90 &
 echo '{"type":"video","codec":"h264","width":1920,"height":1080,"fps":25.0,"duration":2.0}'"#,
         );
-        let report = probe_file(&program, &file, Duration::from_secs(2));
+        let report = probe_file(&program, &file, AMPLE);
         assert!(
             matches!(report, Ok(ProbeReport::Video { width: 1920, .. })),
             "{report:?}"
@@ -201,12 +205,12 @@ echo '{"type":"video","codec":"h264","width":1920,"height":1080,"fps":25.0,"dura
         let (_dir, program, file) =
             stand_in(r#"echo '{"type":"unsupported","reason":"its codec is not supported"}'"#);
         assert_eq!(
-            reason(probe_file(&program, &file, Duration::from_secs(10))),
+            reason(probe_file(&program, &file, AMPLE)),
             "its codec is not supported"
         );
         let (_dir, program, file) = stand_in(r#"echo '{"type":"missing"}'"#);
         assert!(matches!(
-            probe_file(&program, &file, Duration::from_secs(10)),
+            probe_file(&program, &file, AMPLE),
             Err(MediaError::NotFound(_))
         ));
     }

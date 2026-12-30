@@ -1480,6 +1480,11 @@ impl Screen {
         let client = &mut self.h.state_mut().client;
         client.edit(key, Command::Transaction { commands }, None);
         self.settle();
+        // An empty list's first cue is put on standby by a message of its own, after the answer.
+        if from == 0 && !lengths.is_empty() {
+            self.until("the first cue on standby", |s| s.standby().is_some());
+            self.settle();
+        }
     }
 
     /// The words drawn in the last frame, each with where it was drawn and its height.

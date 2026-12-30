@@ -1366,6 +1366,8 @@ mod tests {
         let _ = shared.set(Arc::downgrade(&host.listener.shared));
         host.listener.new_code();
         host.listener.set(Some(0));
+        // A code is in the state a moment before that is told.
+        host.until("a code told", |_| lock(&first).is_some()).await;
         let code = host.code().await;
         assert!(
             lock(&first).as_ref() == Some(&code),
@@ -1756,7 +1758,7 @@ mod tests {
     async fn hostile_strangers_are_closed_and_a_connected_computer_stays() {
         let host = Host::on(|c| {
             // Long enough for the join below on a busy computer: both ends stretch the code.
-            c.hello_timeout = Duration::from_secs(3);
+            c.hello_timeout = Duration::from_secs(6);
             c.ping_interval = Duration::from_millis(20);
             c.dead_after = LONG;
         })
@@ -1769,13 +1771,14 @@ mod tests {
         let record = [0x16, 3, 1, 0x40, 0];
 
         let attacks = async {
-            let mut silent = knock(&host).await;
-            closed(&mut silent).await;
-
+            let silent = async {
+                let mut silent = knock(&host).await;
+                closed(&mut silent).await;
+            };
             let mut slow = knock(&host).await;
             let mut bytes = record.iter().copied().chain(std::iter::repeat(0));
             let mut sink = [0; 16];
-            guard("a byte at a time to be cut off", async {
+            let slow = guard("a byte at a time to be cut off", async {
                 loop {
                     if slow.write_all(&[bytes.next().unwrap()]).await.is_err() {
                         break;
@@ -1787,8 +1790,9 @@ mod tests {
                         Ok(_) => break,
                     }
                 }
-            })
-            .await;
+            });
+            // Side by side, as each takes the whole time a stranger has.
+            tokio::join!(silent, slow);
 
             let mut flood = knock(&patient).await;
             let _ = flood.write_all(&record).await;

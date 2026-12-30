@@ -1443,6 +1443,8 @@ final class InspectorWindowFrameTests: XCTestCase {
     /// Every page of the inspector popped out into its window, made larger and smaller there, and put back at
     /// the least window size: nothing on it runs over the tabs, with no change of tab or cue to mend it.
     func testEveryPageStaysUnderItsTabsAsTheInspectorIsPoppedOutAndPutBack() async throws {
+        // Every page of every kind of cue: about 25 s on a fast Mac, over a minute on a slow one.
+        executionTimeAllowance = 300
         let list = try XCTUnwrap(rig.store.model?.cueLists.first?.id)
         let network = CueEditor.defaultNetworkPatch(id: ModelID(UUID().uuidString.lowercased()))
         guard case .success = await rig.store.send(command: .addNetworkPatch(network, index: 0)) else {
