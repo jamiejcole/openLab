@@ -1155,6 +1155,11 @@ final class GroupLengthFlowTests: XCTestCase {
         await advanceUntil("loaded") { self.text(self.a) == "00:08.00" }
         XCTAssertEqual(post(a), "00:07.00")
         XCTAssertNil(bar(a, "postWait"))
+        // Short of it, the cell stands at the point, yellow.
+        await transport(.load(cue: a, at: 3))
+        await advanceUntil("loaded there") { self.post(self.a) == "00:03.00" }
+        XCTAssertEqual(try XCTUnwrap(bar(a, "postWait")).fraction, 3 / 7, accuracy: 0.001)
+        XCTAssertEqual(bar(a, "postWait")?.colour, MarkColour.caution)
     }
 
     /// Flow `group_lengths_in_show_mode_a_narrow_window_and_the_inspector`.

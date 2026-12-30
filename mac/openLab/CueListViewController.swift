@@ -2864,7 +2864,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         case "preWait", "postWait":
             // A playlist child's Post-Wait is its time to the next one, whatever its own post-wait is.
             if column == "postWait", let join = store.shownTimes[cue.id]?.postWait {
-                let counting = countingToJoin(cue.id, join)
+                let counting = countingToJoin(node, join)
                 let down = timeShown[column] == .remaining
                 text(CueTime.running(counting.map { down ? join - $0.elapsed : $0.elapsed } ?? join))
                 if join == 0 { cell.label.textColor = .secondaryLabelColor }
@@ -2968,6 +2968,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A group reads its shown length, or how far it is into it; past it, or with none, nothing counts.
         if node.cue.kindType == "group" {
             guard let length = store.shownTimes[node.id]?.length else { return nil }
+            if let stand = loadedStand(node), stand.length != nil { return remaining ? length - stand.at : stand.at }
             guard let p = store.shownProgress(node.id), let left = p.remaining else { return length }
             return remaining ? left : p.elapsed
         }
@@ -3030,14 +3031,18 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// A playlist child's way to the join while it counts there: from its start to `join` seconds, unless the
     /// next one is already fading it out.
-    private func countingToJoin(_ id: ModelID, _ join: Double) -> (elapsed: Double, colour: NSColor)? {
-        guard let p = store.progress[id], p.elapsed < join, !store.crossfadingOut.contains(id) else { return nil }
-        return (p.elapsed, runColour(id))
+    private func countingToJoin(_ node: CueNode, _ join: Double) -> (elapsed: Double, colour: NSColor)? {
+        // Loaded to a time, it stands there.
+        if let stand = loadedStand(node) { return stand.at < join ? (stand.at, MarkColour.caution) : nil }
+        guard let p = store.progress[node.id], p.elapsed < join, !store.crossfadingOut.contains(node.id) else {
+            return nil
+        }
+        return (p.elapsed, runColour(node.id))
     }
 
-    /// The colour of a counting bar: yellow while paused or loaded at a point, green else.
+    /// The colour of a counting bar: yellow while paused, green else.
     private func runColour(_ id: ModelID) -> NSColor {
-        [.paused, .loaded].contains(displayState(id).state) ? MarkColour.caution : .systemGreen
+        displayState(id).state == .paused ? MarkColour.caution : .systemGreen
     }
 
     private func barColour(_ colour: NSColor) -> NSColor { store.isLinkDown ? .secondaryLabelColor : colour }
@@ -3051,7 +3056,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     private func progressBar(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
         if node.cue.kindType == "group" {
-            guard store.shownTimes[node.id]?.length != nil, let p = store.shownProgress(node.id),
+            guard store.shownTimes[node.id]?.length != nil else { return nil }
+            if let stand = loadedStand(node), let of = stand.length { return (stand.at / of, MarkColour.caution) }
+            guard let p = store.shownProgress(node.id),
                 let left = p.remaining, p.elapsed + left > 0
             else { return nil }
             return (p.elapsed / (p.elapsed + left), runColour(node.id))
