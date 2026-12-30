@@ -930,11 +930,12 @@ final class GroupLengthFlowTests: XCTestCase {
             .fade, 96, to: empty, at: 1, ["duration": .double(7), "target": .string(b.raw), "levels": levels])
         await shows([empty: "00:07.00"], "duration", "a fade")
         try await send(.addInputPatch(InputPatchDevice.system.newPatchJSON(among: []).1, index: 0))
-        try await send(
-            .addStage(id: ModelID(UUID().uuidString.lowercased()), name: "Stage", width: 640, height: 360, index: 0))
+        let stage = ModelID(UUID().uuidString.lowercased())
+        try await send(.addStage(id: stage, name: "Stage", width: 640, height: 360, index: 0))
         try writeTestMedia(folder.appendingPathComponent("media/still.png"), seconds: 0)
         let mic = try await add(.mic, 97, to: empty, at: 2)
-        let still = try await add(.video, 98, to: empty, at: 3, ["media": .string("media/still.png")])
+        let still = try await add(
+            .video, 98, to: empty, at: 3, ["media": .string("media/still.png"), "stage": .string(stage.raw)])
         await shows([empty: "00:07.00"], "duration", "ignored by a timeline")
         try await set(empty, .groupMode(type: "playlist", loop: false, shuffle: false))
         await shows([empty: "00:00.00"], "duration", "unknown")
