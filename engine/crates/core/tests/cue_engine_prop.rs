@@ -2646,7 +2646,19 @@ impl Run {
     /// Oracle for the cue list's mark: for every Playlist group not running, the child the
     /// engine marks as next is the one a start of the group plays (tried on a copy of the
     /// engine at this `now`). A shuffled one marks none until its order is drawn.
+    ///
+    /// A cue that has gone round and round on this sample is not started there again, so that a cycle
+    /// ends, and the start goes on past it: the mark is for a start on any later one. So where they
+    /// differ it is tried on the next sample too.
     fn check_playlist_marks(&self) -> Check {
+        self.check_marks_of(&self.engine, self.now).or_else(|_| {
+            let (mut later, now) = (self.engine.clone(), self.now + 1);
+            handle_all(&mut later, &self.ws, Input::Tick, now);
+            self.check_marks_of(&later, now)
+        })
+    }
+
+    fn check_marks_of(&self, engine: &CueEngine, now: SampleTime) -> Check {
         // Duplicate ids make "the group's child" ambiguous.
         if self.dup {
             return Ok(());
@@ -2671,15 +2683,15 @@ impl Run {
             // Not running: idle, loaded, broken, or left paused by a lost device (a start clears
             // that once the device is back and plays the group from its beginning).
             if !matches!(
-                self.engine.state(group),
+                engine.state(group),
                 CueState::Idle | CueState::Broken | CueState::Loaded
-            ) && !self.engine.is_lost(group)
+            ) && !engine.is_lost(group)
             {
                 continue;
             }
-            let marked = self.engine.next_in_playlist(group);
-            let mut copy = self.engine.clone();
-            let actions = handle_all(&mut copy, &self.ws, Input::Start { cue: group }, self.now);
+            let marked = engine.next_in_playlist(group);
+            let mut copy = engine.clone();
+            let actions = handle_all(&mut copy, &self.ws, Input::Start { cue: group }, now);
             // Only while the group runs: a child started (or faded) after it ended, by a cue its
             // continue started, is not one the playlist played.
             let running = actions
@@ -2731,7 +2743,7 @@ impl Run {
                     .any(|a| matches!(a, Action::Warning(EngineWarning::ChainLimit { .. })));
                 let problems_before = children
                     .get(..m)
-                    .is_some_and(|b| b.iter().any(|(k, _)| !self.engine.problems(*k).is_empty()));
+                    .is_some_and(|b| b.iter().any(|(k, _)| !engine.problems(*k).is_empty()));
                 if !loop_
                     && !limited
                     && !problems_before
@@ -7931,5 +7943,65 @@ proptest! {
         steps in prop::collection::vec((0u64..1500, 0u8..19, 1u64..3000), 0..12),
     ) {
         a_playlists_course(&children, settings, &steps)?;
+    }
+}
+
+/// The mark names what a start plays, but on a sample where that cue has gone round and round already:
+/// a looping playlist whose sounds fail or are passed over, started again on the sample of the failure.
+#[test]
+fn a_mark_is_tried_past_the_sample_a_cycle_was_cut_on() {
+    let spec = |kind, mode, armed, level, group_mode, target, flag, second| Spec {
+        kind,
+        pre: 0,
+        post: 0,
+        mode,
+        armed,
+        dup: false,
+        level,
+        group_mode,
+        target,
+        flag,
+        second,
+        release: false,
+    };
+    let step = |dt, op, a, b| Step { dt, op, a, b };
+    let crossfading = Case {
+        specs: vec![
+            spec(4, 2, true, 0, 5, 166, true, 12),
+            spec(1, 0, false, 1, 0, 0, false, 0),
+            spec(4, 0, true, 1, 0, 0, false, 0),
+            spec(2, 0, true, 2, 0, 0, false, 0),
+            spec(2, 0, true, 1, 0, 0, false, 0),
+            spec(1, 0, true, 0, 0, 1, false, 0),
+        ],
+        steps: vec![step(0, 1, 0, 0), step(0, 31, 0, 160), step(0, 2, 101, 0)],
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    };
+    let plain = Case {
+        specs: vec![
+            spec(4, 2, true, 0, 5, 6, true, 12),
+            Spec {
+                post: 1,
+                ..spec(0, 0, false, 1, 4, 13, true, 0)
+            },
+            spec(1, 0, true, 1, 4, 3, false, 0),
+            spec(2, 0, false, 1, 0, 0, false, 0),
+            spec(2, 0, true, 1, 0, 0, false, 0),
+            spec(1, 0, true, 0, 0, 1, false, 0),
+        ],
+        steps: vec![
+            step(0, 1, 0, 0),
+            step(223, 2, 2, 0),
+            step(176, 5, 0, 0),
+            step(101, 2, 48, 0),
+        ],
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    };
+    for case in [crossfading, plain] {
+        invariants(&case).unwrap();
     }
 }
