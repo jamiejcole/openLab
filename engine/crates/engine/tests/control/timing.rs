@@ -2167,8 +2167,8 @@ fn panic_stop_and_load_mid_crossfade_of_pictures() {
             fade_out: None,
         });
     };
-    let ways: [(&dyn Fn(&mut OfflineShow), u64); 3] = [(&panic, SEC), (&twice, 0), (&stop, 0)];
-    for (act, over) in ways {
+    let ways = [&panic as &dyn Fn(&mut OfflineShow), &twice, &stop];
+    for (act, over) in ways.into_iter().zip([SEC, 0, 0]) {
         let mut rig = show();
         let at = go(&mut rig.s);
         until(&mut rig.s, at + 3 * SEC + SEC / 2);
