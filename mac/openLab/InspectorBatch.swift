@@ -105,8 +105,8 @@ extension InspectorViewController {
         // The others' fields are switched on or off by their boxes before the hints below are judged.
         renderBatchOthers(cues)
         // A field that is off shows no Mixed hint, so it does not read as one to type in.
-        // Groups' lengths are only shown, and still say that they differ.
-        for f in InspectorField.allCases where field(f)?.isEnabled == false && !(f == .duration && kind == "group") {
+        // A duration or post-wait that only shows still says that the cues differ.
+        for f in InspectorField.allCases where field(f)?.isEnabled == false && f != .duration && f != .postWait {
             field(f)?.placeholderString = nil
         }
         // An empty field that is off draws like one that is on (AppKit dims only its text): it is dimmed whole.

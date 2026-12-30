@@ -18153,6 +18153,7 @@ fn says_mixed(s: &Screen, name: &str) -> bool {
 #[test]
 fn group_lengths_in_show_mode_a_narrow_window_and_the_inspector() {
     use openlab_app::ui::actions::Action;
+    use openlab_app::ui::controls;
     use openlab_app::ui::window::MIN_SIZE;
     let mut s = lengths_show();
     for group in [START_FIRST, ENTER, TIMELINE, PLAYLIST, RANDOM, THREE] {
@@ -18242,6 +18243,59 @@ fn group_lengths_in_show_mode_a_narrow_window_and_the_inspector() {
     select(&mut s, &[START_FIRST, RANDOM]);
     assert_eq!(field_text(&s, name), "");
     assert!(!says_mixed(&s, name));
+
+    // Boxes that are off say that their cues differ: a playlist's children, and a group with an
+    // Audio cue; a value they share is shown.
+    let post = strings::field(Field::PostWait);
+    open_group(&mut s, THREE, Key::ArrowRight);
+    select(&mut s, &[A, B]);
+    assert!(says_mixed(&s, name), "two children's durations");
+    assert!(says_mixed(&s, post), "two children's post-waits");
+    select(&mut s, &[B, C]);
+    assert_eq!(field_text(&s, name), "00:05.000");
+    select(&mut s, &[TIMELINE, A]);
+    assert!(says_mixed(&s, name), "a group and an Audio cue");
+
+    // A time of 99 hours is whole in every box of the column.
+    const MOST: f64 = 359_999.999;
+    let most = "99:59:59.999";
+    prop(&mut s, gl(A), CueProperty::PreWait { value: MOST });
+    prop(&mut s, gl(HOLD), CueProperty::Duration { value: MOST });
+    let whole = |s: &mut Screen, names: &[Field], when: &str| {
+        let width = s.h.ctx.fonts_mut(|f| {
+            let font = controls::font(controls::Size::Regular);
+            let colour = egui::Color32::WHITE;
+            f.layout_no_wrap(most.to_owned(), font, colour).size().x
+        });
+        for field in names {
+            let name = strings::field(*field);
+            let boxed = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+            // The text stands six points inside its bezel on each side.
+            assert!(boxed.width() - 12.0 >= width, "{when} {name}: {boxed:?}");
+        }
+    };
+    let title = title_of(&s, gl(A));
+    click_main_row(&mut s, &title);
+    s.settle();
+    assert_eq!(field_text(&s, strings::field(Field::PreWait)), most);
+    let column = [
+        Field::Number,
+        Field::Duration,
+        Field::PreWait,
+        Field::PostWait,
+    ];
+    whole(&mut s, &column, "docked");
+    let widths = column.map(|f| {
+        let name = strings::field(f);
+        s.h.get_by_role_and_label(Role::TextInput, name)
+            .rect()
+            .width()
+    });
+    assert!(widths.iter().all(|w| *w == widths[0]), "{widths:?}");
+    resize(&mut s, MIN_SIZE);
+    whole(&mut s, &column, "the least window");
+    resize(&mut s, egui::vec2(1280.0, 1600.0));
+    select(&mut s, &[THREE]);
     s.click(strings::POP_OUT);
     s.settle();
     s.frame();

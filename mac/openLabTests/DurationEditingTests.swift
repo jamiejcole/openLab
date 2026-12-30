@@ -1293,6 +1293,40 @@ final class GroupLengthFlowTests: XCTestCase {
         XCTAssertEqual(field.stringValue, "")
         XCTAssertNil(field.placeholderString)
 
+        // Boxes that are off say that their cues differ: a playlist's children, and a group with an
+        // Audio cue; a value they share is shown.
+        outline.expandItem(group)
+        field = await box([a, b])
+        XCTAssertEqual(field.placeholderString, loc("inspector.mixed"), "two children's durations")
+        XCTAssertEqual(inspector.postWaitField.placeholderString, loc("inspector.mixed"), "their post-waits")
+        field = await box([b, c])
+        XCTAssertEqual(field.stringValue, "00:05.000")
+        field = await box([timeline, a])
+        XCTAssertEqual(field.placeholderString, loc("inspector.mixed"), "a group and an Audio cue")
+
+        // A time of 99 hours is whole in every box of the column.
+        let most = 359_999.999
+        try await set(a, .preWait(most))
+        try await set(hold, .duration(most))
+        wc.cueList.selectAsUser([a])
+        await assertEventually { inspector.shownIDs == [self.a] }
+        await assertEventually { inspector.preWaitField.stringValue == "99:59:59.999" }
+        func whole(_ when: String, line: UInt = #line) {
+            inspector.view.window?.layoutIfNeeded()
+            let column = [inspector.numberField, inspector.durationField, inspector.preWaitField, inspector.postWaitField]
+            let longest = NSTextField(string: "99:59:59.999")
+            longest.font = inspector.preWaitField.font
+            let needed = longest.cell?.cellSize.width ?? .infinity
+            for box in column {
+                XCTAssertGreaterThanOrEqual(box.frame.width, needed, when, line: line)
+                XCTAssertEqual(box.frame.width, column[0].frame.width, when, line: line)
+            }
+        }
+        whole("docked")
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        whole("the least window")
+        window.setContentSize(NSSize(width: 1200, height: 800))
+
         wc.popOutInspector(present: false)
         _ = await box([three])
         XCTAssertEqual(inspector.durationField.stringValue, "00:21.500")

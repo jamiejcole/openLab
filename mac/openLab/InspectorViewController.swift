@@ -30,6 +30,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let numberField = NSTextField()
     let nameField = NSTextField()
     let preWaitField = NSTextField()
+    /// Basics' number and time boxes: a time up to 99:59:59.999 is whole in one.
+    static let timeBoxWidth: CGFloat = 100
     let postWaitField = NSTextField()
     let targetField = TargetField()
     /// A Fade or Reset cue's target type: its cue, or an output patch (CT-10, CT-15).
@@ -568,7 +570,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Number and Duration share a row, as do the two waits, so the five fields fit the inspector's
         // 240 pt height: stacked singly they overflowed and the top rows overlapped (#445).
         for f in [numberField, preWaitField, postWaitField, durationField] {
-            f.widthAnchor.constraint(equalToConstant: 80).isActive = true
+            f.widthAnchor.constraint(equalToConstant: Self.timeBoxWidth).isActive = true
         }
         loadTimeField.widthAnchor.constraint(equalToConstant: 130).isActive = true
         newTargetField.widthAnchor.constraint(equalToConstant: 80).isActive = true
