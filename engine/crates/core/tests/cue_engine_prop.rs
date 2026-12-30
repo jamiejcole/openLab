@@ -103,6 +103,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -7254,8 +7255,9 @@ fn a_start_taken_back_before_anyone_heard_of_it_unloads_nothing() {
     .unwrap();
 }
 
-/// A child of the playlists below: its kind (0 to 4 a sound, 5 a wait, 6 a group, 7 a memo), what it
-/// lasts beyond the crossfade, whether it has a pre-wait and whether it is armed.
+/// A child of the playlists below: its kind (0 to 4 a sound, 5 a wait, 6 a group of a wait, 7 a memo, 8
+/// and 9 a playlist of three sounds, triggered again for the next or the previous one), what it lasts
+/// beyond the crossfade, whether it has a pre-wait and whether it is armed.
 type Child = (u8, u64, bool, bool);
 
 /// The child that plays: from its action's start to its end, and what of that it has done.
@@ -7264,8 +7266,22 @@ struct Turn {
     i: usize,
     start: u64,
     end: u64,
+    /// When it is next to be seen whether it falls, and the next one comes in.
+    due: u64,
+    /// The same but for one it waits for that still falls.
+    planned: u64,
     began: bool,
     fell: bool,
+}
+
+/// Where a child that is a playlist itself is: the sound that plays, until when, or what it has left
+/// while it is paused.
+#[derive(Clone, Copy)]
+struct Inside {
+    part: usize,
+    ends: u64,
+    held: Option<u64>,
+    skipped: Option<u64>,
 }
 
 /// What a playlist of children does by the rules alone: the samples its children start, begin to fall
@@ -7279,6 +7295,11 @@ struct Course<'c> {
     from: usize,
     /// Falls without the playlist waiting for them: which one, and until when.
     leaving: Vec<(usize, u64)>,
+    /// The one of those it does wait for, to start it again.
+    again: Option<usize>,
+    inside: BTreeMap<usize, Inside>,
+    /// Failed, and passed over from then on.
+    failed: BTreeSet<usize>,
     starts: Vec<(u64, usize)>,
     falls: Vec<(u64, usize)>,
     ends: Vec<(u64, usize)>,
@@ -7289,18 +7310,63 @@ struct Course<'c> {
 
 const CHILD_PRE: u64 = 40;
 
+/// How a child's turn comes.
+#[derive(Clone, Copy, PartialEq)]
+enum Comes {
+    ByHand,
+    /// The one before is over.
+    Over,
+    /// The one before begins to fall.
+    Join,
+}
+
+/// Whether it came: it did, not before this sample, or not at all.
+#[derive(Clone, Copy, PartialEq)]
+enum Came {
+    Now,
+    Later(u64),
+    No,
+}
+
+fn is_nested(child: &Child) -> bool {
+    child.0 >= 8
+}
+
+/// The lengths of the sounds of a child that is a playlist itself.
+fn parts((_, more, ..): &Child, x: u64) -> [u64; 3] {
+    let third = (x + 60 + more) / 3;
+    [third, third, x + 60 + more - 2 * third]
+}
+
+fn length_of(child: &Child, x: u64) -> u64 {
+    if is_nested(child) {
+        parts(child, x).iter().sum()
+    } else {
+        x + 20 + child.1
+    }
+}
+
 impl Course<'_> {
     fn sounds(&self, i: usize) -> bool {
         self.children[i].0 < 5
     }
 
-    fn length(&self, i: usize) -> u64 {
-        // Long enough that a child of a loop is well under way when its turn comes again.
-        self.x + 250 + self.children[i].1
+    /// When the nested child `i` is over as it stands on `t`; none while it is paused.
+    fn nested_end(&mut self, i: usize, t: u64) -> u64 {
+        let parts = parts(&self.children[i], self.x);
+        let inside = self.inside.get_mut(&i).unwrap();
+        if inside.held.is_some() {
+            return u64::MAX;
+        }
+        while inside.ends <= t && inside.part < 2 {
+            inside.part += 1;
+            inside.ends += parts[inside.part];
+        }
+        inside.ends + parts[inside.part + 1..].iter().sum::<u64>()
     }
 
-    /// The next child that plays starts on `t`. `alone`: only if it is not the one that plays.
-    fn arrive(&mut self, t: u64, alone: bool) -> bool {
+    /// The next child that plays starts on `t`.
+    fn arrive(&mut self, t: u64, comes: Comes) -> Came {
         let n = self.children.len();
         for k in 0..n {
             let i = self.from + k;
@@ -7309,30 +7375,42 @@ impl Course<'_> {
             }
             let i = i % n;
             let (kind, _, pre, armed) = self.children[i];
-            if !armed || kind == 7 {
+            if !armed || kind == 7 || self.failed.contains(&i) {
                 continue;
             }
-            if alone && self.now.is_some_and(|now| now.i == i) {
-                return false;
+            if comes == Comes::Join && self.now.is_some_and(|now| now.i == i) {
+                return Came::No;
             }
-            // It is cut if it still falls.
-            for (_, end) in self.leaving.extract_if(.., |(of, _)| *of == i) {
+            if let Some((_, end)) = self.leaving.iter().copied().find(|(of, _)| *of == i) {
+                // It is heard out, but by hand, or if it is paused.
+                if comes != Comes::ByHand && end != u64::MAX && end > t {
+                    if comes == Comes::Over {
+                        self.again = Some(i);
+                        self.from = i;
+                    }
+                    return Came::Later(end);
+                }
+                self.leaving.retain(|(of, _)| *of != i);
                 self.ends.push((t.min(end), i));
             }
             let start = t + if pre { CHILD_PRE } else { 0 };
+            let end = start + length_of(&self.children[i], self.x);
             self.now = Some(Turn {
                 i,
                 start,
-                end: start + self.length(i),
+                end,
+                due: end - self.x,
+                planned: end - self.x,
                 began: false,
                 // A wait runs its whole time.
                 fell: kind == 5,
             });
             self.from = i + 1;
+            self.again = None;
             self.cut_short = false;
-            return true;
+            return Came::Now;
         }
-        false
+        Came::No
     }
 
     /// Everything the playlist does by itself up to and on `t`.
@@ -7342,7 +7420,7 @@ impl Course<'_> {
             // What the one playing does next: start, fall, end.
             let next = self.now.map(|n| match (n.began, n.fell) {
                 (false, _) => n.start,
-                (true, false) => n.end - self.x,
+                (true, false) => n.end.min(n.due),
                 (true, true) => n.end,
             });
             let left_first = left.filter(|(_, end)| next.is_none_or(|n| *end <= n));
@@ -7352,33 +7430,59 @@ impl Course<'_> {
                 }
                 self.leaving.retain(|l| *l != (i, end));
                 self.ends.push((end, i));
+                if self.again == Some(i) && self.now.is_none() {
+                    self.arrive(end, Comes::Over);
+                }
                 if self.leaving.is_empty() && self.now.is_none() {
                     self.over = Some((end, !self.cut_short));
                 }
                 continue;
             }
-            let (Some(at), Some(now)) = (next, self.now.as_mut()) else {
+            let (Some(at), Some(mut now)) = (next, self.now) else {
                 return;
             };
             if at > t {
                 return;
             }
-            let Turn { i, end, .. } = *now;
+            let Turn { i, end, .. } = now;
             if !now.began {
                 now.began = true;
                 self.starts.push((at, i));
-            } else if !now.fell {
-                now.fell = true;
-                self.falls.push((at, i));
-                if self.arrive(at, true) {
-                    self.leaving.push((i, end));
+                self.now = Some(now);
+                if is_nested(&self.children[i]) {
+                    let inside = Inside {
+                        part: 0,
+                        ends: at + parts(&self.children[i], self.x)[0],
+                        held: None,
+                        skipped: None,
+                    };
+                    self.inside.insert(i, inside);
                 }
-            } else {
+            } else if at == end {
                 self.ends.push((end, i));
                 self.now = None;
-                if !self.arrive(end, false) && self.leaving.is_empty() {
+                if self.arrive(end, Comes::Over) == Came::No && self.leaving.is_empty() {
                     self.over = Some((end, true));
                 }
+            } else if end == u64::MAX || end.saturating_sub(self.x) > at {
+                // A group that is over later than it was to be, or nobody knows when.
+                now.planned = if end == u64::MAX { end } else { end - self.x };
+                now.due = now.planned;
+                self.now = Some(now);
+            } else {
+                match self.arrive(at, Comes::Join) {
+                    Came::Later(until) => {
+                        now.due = until;
+                        self.now = Some(now);
+                        continue;
+                    }
+                    Came::Now => self.leaving.push((i, end)),
+                    Came::No => {
+                        now.fell = true;
+                        self.now = Some(now);
+                    }
+                }
+                self.falls.push((at, i));
             }
         }
     }
@@ -7395,7 +7499,7 @@ impl Course<'_> {
                 self.ends.push((t, now.i));
             }
         }
-        if !self.arrive(t, false) && self.leaving.is_empty() {
+        if self.arrive(t, Comes::ByHand) == Came::No && self.leaving.is_empty() {
             self.over = Some((t, true));
         }
         self.until(t);
@@ -7410,9 +7514,72 @@ impl Course<'_> {
             self.cut_short = true;
         }
     }
+
+    /// The one that plays fails at `t` before it was heard: the turn is the next one's.
+    fn fail(&mut self, t: u64) {
+        if let Some(now) = self.now.take() {
+            self.ends.push((t, now.i));
+            self.failed.insert(now.i);
+            if self.arrive(t, Comes::Over) == Came::No && self.leaving.is_empty() {
+                self.over = Some((t, true));
+            }
+            self.until(t);
+        }
+    }
+
+    /// The nested child that runs, the one that plays before one that has left.
+    fn nested(&self, leaving: bool) -> Option<usize> {
+        let now = self
+            .now
+            .filter(|now| now.began && !leaving)
+            .map(|now| now.i);
+        let left = self.leaving.iter().map(|(i, _)| *i);
+        now.into_iter()
+            .chain(left)
+            .find(|i| is_nested(&self.children[*i]))
+    }
+
+    /// `act` moves what plays in the nested child `i` at `t`.
+    fn move_inside(&mut self, i: usize, t: u64, act: impl FnOnce(&mut Inside, [u64; 3])) {
+        self.nested_end(i, t);
+        act(
+            self.inside.get_mut(&i).unwrap(),
+            parts(&self.children[i], self.x),
+        );
+        let end = self.nested_end(i, t);
+        if let Some(now) = self.now.as_mut().filter(|now| now.i == i && now.began) {
+            now.end = end;
+        }
+        for (_, over) in self.leaving.iter_mut().filter(|(of, _)| *of == i) {
+            *over = end;
+        }
+        self.until(t);
+    }
+
+    /// The whole playlist was paused and goes on at `t`, and with it what was paused in it before.
+    /// Whether the next one still falls is looked at again.
+    fn resumed(&mut self, t: u64) {
+        if let Some(now) = self.now.as_mut() {
+            now.due = now.due.min(now.planned.max(t));
+        }
+        let held = self
+            .inside
+            .iter()
+            .filter(|(_, inside)| inside.held.is_some());
+        for i in held.map(|(i, _)| *i).collect::<Vec<_>>() {
+            self.move_inside(i, t, |inside, _| resume(inside, t));
+        }
+    }
 }
 
-/// A playlist that crossfades beside [`Course`]: moved on by hand, paused, one of two stopped, panicked.
+fn resume(inside: &mut Inside, t: u64) {
+    if let Some(left) = inside.held.take() {
+        inside.ends = t + left;
+    }
+}
+
+/// A playlist that crossfades beside [`Course`]: moved on by hand, paused, one of two stopped, failed,
+/// panicked, and what plays in a playlist inside it moved, paused and sought.
 fn a_playlists_course(
     children: &[Child],
     (x, loops): (u64, bool),
@@ -7420,17 +7587,31 @@ fn a_playlists_course(
 ) -> Check {
     let kids: Vec<Cue> = (0u128..)
         .zip(children)
-        .map(|(i, (kind, more, pre, armed))| {
-            let seconds = (x + 250 + more) as f64 / 1000.0;
+        .map(|(i, child)| {
+            let (kind, _, pre, armed) = child;
+            let duration = length_of(child, x) as f64 / 1000.0;
             let kind = match kind {
                 0..=4 => audio(),
-                5 => CueKind::Wait { duration: seconds },
-                6 => group(vec![cue(200 + i, CueKind::Wait { duration: seconds })]),
-                _ => CueKind::Memo,
+                5 => CueKind::Wait { duration },
+                6 => group(vec![cue(200 + 10 * i, CueKind::Wait { duration })]),
+                7 => CueKind::Memo,
+                _ => CueKind::Group {
+                    crossfade: Default::default(),
+                    mode: GroupMode::Playlist {
+                        loop_: false,
+                        shuffle: false,
+                    },
+                    children: (0..3).map(|k| cue(200 + 10 * i + k, audio())).collect(),
+                },
             };
             let mut c = cue(100 + i, kind);
             c.pre_wait = if *pre { CHILD_PRE as f64 / 1000.0 } else { 0.0 };
             c.armed = *armed;
+            c.second_trigger = match child.0 {
+                8 => SecondTrigger::PlayNext,
+                9 => SecondTrigger::PlayPrevious,
+                _ => SecondTrigger::Nothing,
+            };
             c
         })
         .collect();
@@ -7459,6 +7640,9 @@ fn a_playlists_course(
         now: None,
         from: 0,
         leaving: vec![],
+        again: None,
+        inside: BTreeMap::new(),
+        failed: BTreeSet::new(),
         starts: vec![],
         falls: vec![],
         ends: vec![],
@@ -7469,15 +7653,28 @@ fn a_playlists_course(
         let n = id.0.as_u128();
         (100..200).contains(&n).then(|| (n - 100) as usize)
     };
-    let length = |i: usize| x + 250 + children[i].1;
+    // The length of a sound: of a child, or inside one.
+    let length = |id: CueId| {
+        let n = id.0.as_u128() as usize;
+        match n {
+            200.. => {
+                let of = children.get((n - 200) / 10).filter(|c| is_nested(c))?;
+                parts(of, x).get(n % 10).copied()
+            }
+            100.. => (children.get(n - 100).filter(|c| c.0 < 5)).map(|c| length_of(c, x)),
+            _ => None,
+        }
+    };
     let mut engine = CueEngine::new(EngineConfig::new(1000, 0, 1).unwrap());
     let (mut now, mut held) = (0, 0);
     let (mut starts, mut falls, mut ends) = (vec![], vec![], vec![]);
     let mut follows: Vec<u64> = vec![];
+    // Nothing is edited but by the operator, which would have everything looked at again.
+    let mut last = None;
+    let runs = RefCell::new(BTreeMap::new());
     let mut did = |engine: &mut CueEngine, input: Input, now: u64, held: u64| -> Check {
         let mut inputs = vec![input];
         while let Some(input) = inputs.pop() {
-            let mut last = None;
             let mut voices: BTreeMap<CueId, u64> = BTreeMap::new();
             let told = format!("{input:?}");
             let actions = handle_as_binary(engine, &ws, &mut last, input, now);
@@ -7489,18 +7686,12 @@ fn a_playlists_course(
                     Action::StateChanged { cue, state, at } => match (state, child(cue)) {
                         (CueState::Running, Some(i)) => {
                             // Told again as it is resumed.
-                            if !starts
-                                .iter()
-                                .rev()
-                                .zip(0..children.len() + 9)
-                                .any(|((_, s), _)| *s == i)
-                                || ends.iter().filter(|(_, e)| *e == i).count()
-                                    == starts.iter().filter(|(_, s)| *s == i).count()
-                            {
+                            let ran = starts.iter().filter(|(_, s)| *s == i).count();
+                            if ran == ends.iter().filter(|(_, e)| *e == i).count() {
                                 starts.push((at - held, i));
                             }
                         }
-                        (CueState::Idle, Some(i)) => {
+                        (CueState::Idle | CueState::Broken, Some(i)) => {
                             let ran = starts.iter().filter(|(_, s)| *s == i).count();
                             if ran > ends.iter().filter(|(_, e)| *e == i).count() {
                                 ends.push((at - held, i));
@@ -7510,11 +7701,20 @@ fn a_playlists_course(
                         _ => {}
                     },
                     Action::StartVoice { cue, run, at, .. } => {
-                        voices.insert(cue, at);
-                        if let Some(i) = child(cue) {
-                            let frames = length(i);
-                            inputs.push(Input::ActionLength { cue, run, frames });
+                        if child(cue).is_some() {
+                            voices.insert(cue, at);
                         }
+                        runs.borrow_mut().insert(cue, run);
+                        let frames = length(cue).unwrap();
+                        inputs.push(Input::ActionLength { cue, run, frames });
+                    }
+                    Action::ResumeVoice { cue, run, .. } => {
+                        runs.borrow_mut().insert(cue, run);
+                    }
+                    Action::SeekVoice { cue, run, .. } => {
+                        runs.borrow_mut().insert(cue, run);
+                        let frames = length(cue).unwrap();
+                        inputs.push(Input::ActionLength { cue, run, frames });
                     }
                     Action::CrossfadeChanged { cue, out, at } => {
                         prop_assert!(out, "it came back");
@@ -7536,13 +7736,13 @@ fn a_playlists_course(
         }
         Ok(())
     };
-    let lengths = (0..children.len())
-        .filter(|i| children[*i].0 < 5)
-        .map(|i| (cue_id(100 + i as u128), Some(length(i))))
+    let lengths = (100..200 + 10 * children.len() as u128)
+        .map(cue_id)
+        .filter_map(|id| Some((id, Some(length(id)?))))
         .collect();
     did(&mut engine, Input::CueLengths { lengths }, 0, 0)?;
     did(&mut engine, Input::Start { cue: cue_id(1) }, 0, 0)?;
-    if !course.arrive(0, false) {
+    if course.arrive(0, Comes::ByHand) == Came::No {
         course.over = Some((0, true));
     }
     let (mut panicked, mut skipped) = (false, None);
@@ -7559,25 +7759,29 @@ fn a_playlists_course(
         }
         let playing = |i: usize| cue_id(100 + i as u128);
         match op {
-            0..=3 => {
+            0..=2 => {
                 did(&mut engine, Input::Start { cue: cue_id(1) }, now, held)?;
                 // Triggers on one sample move it on once.
                 if skipped.replace(now) != Some(now) {
                     course.next(now - held);
                 }
             }
-            4..=6 => {
+            3 | 4 => {
                 did(&mut engine, Input::Pause { cue: cue_id(1) }, now, held)?;
                 prop_assert!(engine.next_deadline().is_none(), "runs on in a pause");
                 now += gap;
                 held += gap;
                 did(&mut engine, Input::Resume { cue: cue_id(1) }, now, held)?;
+                course.resumed(now - held);
             }
-            7 | 8 => {
-                let stopped = if op == 7 {
+            5 | 6 => {
+                let stopped = if op == 5 {
                     let first = (!course.leaving.is_empty()).then(|| course.leaving.remove(0).0);
-                    if first.is_some() && course.leaving.is_empty() && course.now.is_none() {
-                        course.over = Some((now - held, false));
+                    if let Some(i) = first {
+                        course.cut_short |= course.now.is_none() && course.again == Some(i);
+                        if course.leaving.is_empty() && course.now.is_none() {
+                            course.over = Some((now - held, false));
+                        }
                     }
                     first.inspect(|i| course.ends.push((now - held, *i)))
                 } else if course.leaving.is_empty() {
@@ -7595,12 +7799,80 @@ fn a_playlists_course(
                     did(&mut engine, stop, now, held)?;
                 }
             }
+            7 | 8 => {
+                let sound = course.now.filter(|now| now.began && course.sounds(now.i));
+                if let Some(Turn { i, .. }) = sound {
+                    let failed = Input::StartFailed {
+                        cue: playing(i),
+                        run: runs.borrow()[&playing(i)],
+                        reason: BrokenReason::StreamFailed,
+                    };
+                    did(&mut engine, failed, now, held)?;
+                    course.fail(now - held);
+                }
+            }
+            9.. if op < 18 => {
+                let t = now - held;
+                let Some(i) = course.nested(gap % 4 == 0) else {
+                    continue;
+                };
+                course.nested_end(i, t);
+                let inside = course.inside[&i];
+                let sound = cue_id(200 + 10 * i as u128 + inside.part as u128);
+                match op {
+                    9..=11 => {
+                        let back = children[i].0 == 9;
+                        if inside.skipped == Some(now) || (back && inside.part == 0) {
+                            continue;
+                        }
+                        did(&mut engine, Input::Start { cue: playing(i) }, now, held)?;
+                        course.move_inside(i, t, |inside, parts| {
+                            (inside.skipped, inside.held) = (Some(now), None);
+                            if !back && inside.part == 2 {
+                                inside.ends = t;
+                                return;
+                            }
+                            inside.part = if back {
+                                inside.part - 1
+                            } else {
+                                inside.part + 1
+                            };
+                            inside.ends = t + parts[inside.part];
+                        });
+                    }
+                    12..=14 if inside.held.is_some() => {
+                        did(&mut engine, Input::Resume { cue: sound }, now, held)?;
+                        course.move_inside(i, t, |inside, _| resume(inside, t));
+                    }
+                    12..=14 => {
+                        did(&mut engine, Input::Pause { cue: sound }, now, held)?;
+                        course.move_inside(i, t, |inside, _| inside.held = Some(inside.ends - t));
+                    }
+                    _ => {
+                        let seek = Input::Seek {
+                            cue: sound,
+                            position: 0.0,
+                        };
+                        did(&mut engine, seek, now, held)?;
+                        course.move_inside(i, t, |inside, parts| match inside.held.as_mut() {
+                            Some(left) => *left = parts[inside.part],
+                            None => inside.ends = t + parts[inside.part],
+                        });
+                    }
+                }
+            }
             _ => {
                 did(&mut engine, Input::PANIC, now, held)?;
                 panicked = true;
                 break;
             }
         }
+    }
+    if !panicked && course.over.is_none() {
+        // What is still paused inside goes on.
+        did(&mut engine, Input::Pause { cue: cue_id(1) }, now, held)?;
+        did(&mut engine, Input::Resume { cue: cue_id(1) }, now, held)?;
+        course.resumed(now - held);
     }
     // A loop goes round for ever: a while longer.
     let end = now
@@ -7652,11 +7924,11 @@ proptest! {
     #[test]
     fn a_crossfading_playlist_runs_its_course(
         children in prop::collection::vec(
-            (0u8..8, 0u64..1500, prop::bool::weighted(0.2), prop::bool::weighted(0.9)),
+            (0u8..10, 0u64..1500, prop::bool::weighted(0.2), prop::bool::weighted(0.9)),
             1..6,
         ),
         settings in (1u64..1000, any::<bool>()),
-        steps in prop::collection::vec((0u64..1500, 0u8..10, 1u64..3000), 0..12),
+        steps in prop::collection::vec((0u64..1500, 0u8..19, 1u64..3000), 0..12),
     ) {
         a_playlists_course(&children, settings, &steps)?;
     }
