@@ -6927,24 +6927,8 @@ fn listening(s: &mut Screen) -> std::net::TcpStream {
         target: openlab_core::OscRightsTarget::NoPasscode,
         rights: openlab_core::OscRights::ALL,
     });
-    let (mut tries, mut port, mut console) = (0, 0, None);
-    s.until("the show listens", |s| {
-        // Another program may take the port before the show has it: then on another.
-        if tries % 100 == 0 {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            port = free.local_addr().unwrap().port();
-            drop(free);
-            s.edit(Command::SetWorkspaceSetting {
-                setting: openlab_core::WorkspaceSetting::OscPort { value: port },
-            });
-        }
-        tries += 1;
-        // Windows tries for two seconds where nobody listens.
-        let limit = std::time::Duration::from_millis(50);
-        console = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), limit).ok();
-        console.is_some()
-    });
-    let console = console.unwrap();
+    let port = s.osc_port();
+    let console = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     let limit = std::time::Duration::from_secs(20);
     console.set_read_timeout(Some(limit)).unwrap();
     console

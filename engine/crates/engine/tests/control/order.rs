@@ -1310,8 +1310,10 @@ proptest! {
         let same = || {
             let run = |how| perceived(&first, &script, how, true);
             let ((left, seen, hushed), (plain_left, plain_seen, plain)) = (run(Together), run(Unhushed));
-            prop_assert_eq!((left, seen), (plain_left, plain_seen));
-            prop_assert_eq!(hushed.last(), plain.last());
+            // Never forgiven: a panic is not tried again.
+            assert_eq!(left, plain_left);
+            assert_eq!(hushed.last(), plain.last());
+            prop_assert_eq!(seen, plain_seen);
             // One that rests a wake longer is held to how the other rests.
             let rest = plain.iter().chain(std::iter::repeat(&plain[plain.len() - 1]));
             for (k, ((loud, up), (most, all))) in hushed.iter().zip(rest).enumerate() {
@@ -1321,7 +1323,8 @@ proptest! {
             Ok(())
         };
         // A wake takes so many messages, and what a worker thread sends is one of them: it puts the last of
-        // the script off to another wake now and then. A difference that is the engine's is there each time.
+        // the script off to another wake now and then. So a difference on the way counts if it is there each
+        // time; one that comes and goes with a worker thread can get through here.
         same().or_else(|_: TestCaseError| same()).or_else(|_| same())?;
     }
 }
