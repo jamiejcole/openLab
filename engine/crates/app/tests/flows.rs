@@ -17281,3 +17281,831 @@ fn the_pointer_and_the_keys_share_one_highlighted_row_and_return_runs_it() {
     s.key(NONE, Key::ArrowDown);
     assert_eq!(blue_rows(&s, &items), [items[1]]);
 }
+
+// The length of a group in the list and the Basics tab, and a playlist child's time to the next
+// one as its Post-Wait, as the macOS app draws them, on the Mac's `GroupLengths` test show: tones
+// A 10 s, B 5 s and C 5 s in a start first, an enter, a timeline, a playlist and a random group of
+// A and B, an empty group, a playlist of A, B and C, and a timeline of one 1 s wait.
+
+const START_FIRST: u32 = 10;
+const ENTER: u32 = 20;
+const TIMELINE: u32 = 30;
+const PLAYLIST: u32 = 40;
+const RANDOM: u32 = 50;
+const EMPTY: u32 = 60;
+const THREE: u32 = 70;
+const INTERVAL: u32 = 80;
+const HOLD: u32 = 81;
+const A: u32 = 71;
+const B: u32 = 72;
+const C: u32 = 73;
+
+/// A cue of the show.
+fn gl(n: u32) -> CueId {
+    CueId(uuid::Uuid::parse_str(&format!("00001055-0000-4000-8000-{n:012}")).unwrap())
+}
+
+/// The show open, its files made and read, every group open and every row in view.
+fn lengths_show() -> Screen {
+    let look = Look {
+        size: [1280.0, 1600.0],
+        ..Look::default()
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    let shows = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../mac/TestShows");
+    let folder = s.dir.path().join("GroupLengths");
+    std::fs::create_dir_all(folder.join("media")).unwrap();
+    for (name, seconds) in [("a", 10.0), ("b", 5.0), ("c", 5.0)] {
+        wav(&folder.join(format!("media/{name}.wav")), seconds);
+    }
+    let file = folder.join("GroupLengths.openlab");
+    std::fs::copy(shows.join("GroupLengths/GroupLengths.openlab"), &file).unwrap();
+    s.hand_over(vec![file]);
+    s.until("the show's window", |s| {
+        s.h.state().windows().len() == 1 && !s.h.state().windows()[0].list.0.is_nil()
+    });
+    s.until("the lengths", |s| {
+        s.store().shown_length(gl(THREE)) == Some(20.0)
+    });
+    s.settle();
+    for group in [
+        START_FIRST,
+        ENTER,
+        TIMELINE,
+        PLAYLIST,
+        RANDOM,
+        THREE,
+        INTERVAL,
+    ] {
+        open_group(&mut s, group, Key::ArrowRight);
+    }
+    s
+}
+
+fn open_group(s: &mut Screen, group: u32, key: Key) {
+    let title = title_of(s, gl(group));
+    click_main_row(s, &title);
+    s.key(NONE, key);
+}
+
+fn title_of(s: &Screen, id: CueId) -> String {
+    openlab_app::cues::title(s.store(), s.store().cue(id).unwrap())
+}
+
+fn words(s: &Screen, n: u32, field: Field) -> String {
+    s.cell_words(&title_of(s, gl(n)), field)
+}
+
+/// The Duration or the Post-Wait cell as seconds; NaN for none, so a comparison with it fails.
+fn read(s: &Screen, n: u32, field: Field) -> f64 {
+    openlab_app::times::parse(&words(s, n, field)).unwrap_or(f64::NAN)
+}
+
+fn near(s: &Screen, n: u32, field: Field, seconds: f64) -> bool {
+    (read(s, n, field) - seconds).abs() < 0.2
+}
+
+/// Waits for cells to read as said.
+fn reads(s: &mut Screen, field: Field, expected: &[(u32, &str)], what: &str) {
+    let what = format!("{what}: {expected:?}");
+    s.until(&what, |s| {
+        s.frame();
+        expected.iter().all(|(n, t)| words(s, *n, field) == *t)
+    });
+}
+
+/// The bars drawn in a row, left to right: each one's frame, part filled and colour.
+fn row_bars(s: &Screen, title: &str) -> Vec<(Rect, f32, egui::Color32)> {
+    fn rects<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| rects(s, out)),
+            egui::Shape::Rect(r) => out.push(r),
+            _ => {}
+        }
+    }
+    let row = s.row(title);
+    let mut all = Vec::new();
+    for clipped in &s.h.output().shapes {
+        rects(&clipped.shape, &mut all);
+    }
+    let framed = all.iter().filter(|r| {
+        r.stroke.width == 1.0
+            && (r.rect.height() - (row.height() - 6.0)).abs() < 1.0
+            && (r.rect.center().y - row.center().y).abs() < 1.0
+            && r.rect.width() > 30.0
+            && r.rect.width() < 150.0
+    });
+    let mut bars: Vec<_> = framed
+        .map(|frame| {
+            let filled = all.iter().find(|r| {
+                r.fill != egui::Color32::TRANSPARENT
+                    && r.rect.min.distance(frame.rect.min) < 0.5
+                    && (r.rect.height() - frame.rect.height()).abs() < 0.5
+            });
+            let part = filled.map_or(0.0, |r| r.rect.width() / frame.rect.width());
+            (frame.rect, part, frame.stroke.color)
+        })
+        .collect();
+    bars.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+    bars
+}
+
+/// The bar in one cell: the part filled and its colour.
+fn bar_in(s: &Screen, n: u32, field: Field) -> Option<(f32, egui::Color32)> {
+    let title = title_of(s, gl(n));
+    let cell = openlab_app::ui::cue_list::column(s.row(&title), field, false);
+    let found = row_bars(s, &title).into_iter();
+    found
+        .filter(|(frame, ..)| cell.contains(frame.center()))
+        .map(|(_, part, colour)| (part, colour))
+        .next()
+}
+
+fn part(s: &Screen, n: u32, field: Field) -> f32 {
+    bar_in(s, n, field).map_or(f32::NAN, |b| b.0)
+}
+
+fn green(s: &Screen, n: u32, field: Field) -> bool {
+    bar_in(s, n, field).is_some_and(|(_, c)| c.g() > c.r())
+}
+
+fn yellow(s: &Screen, n: u32, field: Field) -> bool {
+    bar_in(s, n, field).is_some_and(|(_, c)| c.r() > c.g())
+}
+
+fn prop(s: &mut Screen, id: CueId, property: CueProperty) {
+    s.edit(Command::SetCueProperty { id, property });
+}
+
+fn group_mode(s: &mut Screen, n: u32, value: openlab_core::GroupMode) {
+    prop(s, gl(n), CueProperty::GroupMode { value });
+}
+
+fn playlist_mode(loop_: bool, shuffle: bool) -> openlab_core::GroupMode {
+    openlab_core::GroupMode::Playlist { loop_, shuffle }
+}
+
+fn crossfade(s: &mut Screen, n: u32, on: bool, duration: f64) {
+    let value = openlab_core::PlaylistCrossfade {
+        on,
+        duration,
+        ..Default::default()
+    };
+    prop(s, gl(n), CueProperty::Crossfade { value });
+}
+
+fn kind_field(s: &mut Screen, n: u32, name: &str, value: serde_json::Value) {
+    let value = serde_json::Map::from_iter([(name.to_owned(), value)]);
+    prop(s, gl(n), CueProperty::KindFields { value });
+}
+
+fn reparent(s: &mut Screen, id: CueId, parent: Option<u32>, index: usize) {
+    let to = openlab_core::Position {
+        list: s.window().list,
+        parent: parent.map(gl),
+        index,
+    };
+    s.edit(Command::ReparentCue { id, to });
+}
+
+fn transport(s: &mut Screen, action: openlab_core::protocol::TransportAction) {
+    let key = s.window().key;
+    s.h.state_mut().client.transport(key, action);
+    s.settle();
+}
+
+fn start(s: &mut Screen, n: u32) {
+    let cue = gl(n);
+    let audition = false;
+    transport(
+        s,
+        openlab_core::protocol::TransportAction::Start { cue, audition },
+    );
+}
+
+fn stop_all(s: &mut Screen) {
+    transport(s, openlab_core::protocol::TransportAction::StopAll);
+}
+
+/// Moves device time on in short steps until it is so.
+fn run_to(s: &mut Screen, what: &str, mut done: impl FnMut(&Screen) -> bool) {
+    for _ in 0..300 {
+        s.frame();
+        if done(s) {
+            return;
+        }
+        s.advance(0.1);
+    }
+    panic!("never came: {what}");
+}
+
+/// Clicks a time column's title: it counts the other way.
+fn count_other_way(s: &mut Screen, title: &str) {
+    let first = s.row(&title_of(s, gl(START_FIRST))).top();
+    let heads = s.drawn_words().into_iter();
+    let mut head = heads.filter(|(w, at, _)| w == title && at.y < first);
+    let at = head.next().expect(title).1;
+    s.click_at(at, NONE);
+}
+
+#[test]
+fn group_modes_show_their_length_and_crossfade_and_loop_shorten_the_length() {
+    let mut s = lengths_show();
+    let blank = [(START_FIRST, ""), (ENTER, ""), (RANDOM, "")];
+    reads(&mut s, Field::Duration, &blank, "no length");
+    reads(
+        &mut s,
+        Field::Duration,
+        &[
+            (TIMELINE, "00:10.00"),
+            (PLAYLIST, "00:15.00"),
+            (EMPTY, "00:00.00"),
+        ],
+        "at rest",
+    );
+    // A's pre-wait counts; post-waits, continue modes and the group's own pre-wait do not.
+    for first in [11, 21, 31, 41, 51] {
+        prop(&mut s, gl(first), CueProperty::PreWait { value: 3.0 });
+    }
+    prop(&mut s, gl(31), CueProperty::PostWait { value: 4.0 });
+    let value = ContinueMode::AutoContinue;
+    prop(&mut s, gl(41), CueProperty::ContinueMode { value });
+    for group in [TIMELINE, PLAYLIST] {
+        prop(&mut s, gl(group), CueProperty::PreWait { value: 2.0 });
+    }
+    reads(&mut s, Field::Duration, &blank, "still none");
+    reads(
+        &mut s,
+        Field::Duration,
+        &[
+            (TIMELINE, "00:13.00"),
+            (PLAYLIST, "00:18.00"),
+            (EMPTY, "00:00.00"),
+        ],
+        "a pre-wait",
+    );
+    reads(&mut s, Field::Duration, &[(THREE, "00:20.00")], "three");
+    crossfade(&mut s, THREE, true, 3.0);
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(THREE, "00:14.00")],
+        "crossfading",
+    );
+    group_mode(&mut s, THREE, playlist_mode(true, false));
+    reads(&mut s, Field::Duration, &[(THREE, "00:11.00")], "looping");
+    group_mode(&mut s, THREE, playlist_mode(true, true));
+    reads(&mut s, Field::Duration, &[(THREE, "00:11.00")], "shuffled");
+    for id in [B, C] {
+        s.edit(Command::RemoveCue { id: gl(id) });
+    }
+    group_mode(&mut s, THREE, playlist_mode(false, false));
+    reads(&mut s, Field::Duration, &[(THREE, "00:10.00")], "one child");
+}
+
+#[test]
+fn what_counts_in_a_groups_length_and_an_unknown_or_endless_child() {
+    let mut s = lengths_show();
+    for n in [32, 42] {
+        prop(&mut s, gl(n), CueProperty::Armed { value: false });
+    }
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(TIMELINE, "00:10.00"), (PLAYLIST, "00:10.00")],
+        "a playlist drops a disarmed child",
+    );
+    let list = s.window().list;
+    let added = [(90, CueKind::Memo), (91, CueKind::Wait { duration: 4.0 })];
+    for (index, (n, kind)) in added.into_iter().enumerate() {
+        let mut cue = common::cue(n, kind);
+        cue.pre_wait = if n == 90 { 2.0 } else { 0.0 };
+        s.edit(Command::AddCue {
+            at: openlab_core::Position {
+                list,
+                parent: Some(gl(PLAYLIST)),
+                index: 2 + index,
+            },
+            cue,
+            auto_number: false,
+        });
+    }
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(PLAYLIST, "00:16.00")],
+        "a memo's pre-wait and a wait",
+    );
+    // An inner group counts its own length, in the group above too.
+    reparent(&mut s, gl(PLAYLIST), Some(TIMELINE), 0);
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(TIMELINE, "00:16.00"), (PLAYLIST, "00:16.00")],
+        "a group inside",
+    );
+    // A random group has no length: a playlist holding one reads zero, a timeline ignores it.
+    reparent(&mut s, gl(RANDOM), Some(PLAYLIST), 0);
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(PLAYLIST, "00:00.00"), (TIMELINE, "00:10.00"), (RANDOM, "")],
+        "an unknown child",
+    );
+    reparent(&mut s, gl(START_FIRST), Some(THREE), 3);
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(THREE, "00:00.00"), (START_FIRST, "")],
+        "a start first group inside a playlist",
+    );
+    // A timeline counts one pass of an endless loop.
+    kind_field(&mut s, 31, "last_slice_play_count", serde_json::json!(0));
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(TIMELINE, "00:10.00")],
+        "an endless loop",
+    );
+}
+
+#[test]
+fn the_length_follows_edits_undo_and_late_files() {
+    let mut s = lengths_show();
+    // The group above: the empty timeline, so it reads what the group inside it does.
+    reparent(&mut s, gl(THREE), Some(EMPTY), 0);
+    let both = |s: &mut Screen, length: &str, what: &str| {
+        reads(
+            s,
+            Field::Duration,
+            &[(THREE, length), (EMPTY, length)],
+            what,
+        );
+    };
+    // The group moved in is closed in its new place, or its parent is.
+    for group in [EMPTY, THREE] {
+        open_group(&mut s, group, Key::ArrowRight);
+    }
+    both(&mut s, "00:20.00", "as it was");
+    let mut before = "00:20.00".to_owned();
+    let mut step = |s: &mut Screen, what: &str, length: &str, edit: &dyn Fn(&mut Screen)| {
+        edit(s);
+        both(s, length, what);
+        s.key(CTRL, Key::Z);
+        both(s, &before, what);
+        s.key(CTRL | SHIFT, Key::Z);
+        both(s, length, what);
+        length.clone_into(&mut before);
+    };
+    step(&mut s, "a pre-wait", "00:22.00", &|s| {
+        prop(s, gl(B), CueProperty::PreWait { value: 2.0 });
+    });
+    step(&mut s, "a trim", "00:19.00", &|s| {
+        kind_field(s, A, "start_time", serde_json::json!(3.0));
+    });
+    step(&mut s, "a rate", "00:15.50", &|s| {
+        kind_field(s, A, "rate", serde_json::json!(2.0));
+    });
+    step(&mut s, "a crossfade", "00:09.50", &|s| {
+        crossfade(s, THREE, true, 3.0);
+    });
+    step(&mut s, "the crossfade time", "00:11.50", &|s| {
+        crossfade(s, THREE, true, 2.0);
+    });
+    step(&mut s, "the mode", "00:07.00", &|s| {
+        group_mode(s, THREE, openlab_core::GroupMode::Timeline);
+    });
+    // Moved out of both, B is gone from each at once.
+    reparent(&mut s, gl(B), None, 0);
+    both(&mut s, "00:05.00", "a child moved out");
+
+    // A file that goes missing takes its length with it, and gives it back when it is read.
+    group_mode(&mut s, THREE, playlist_mode(false, false));
+    crossfade(&mut s, THREE, false, 2.0);
+    both(&mut s, "00:08.50", "a playlist again");
+    let file = s.dir.path().join("GroupLengths/media/c.wav");
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).unwrap();
+    s.until("a missing file", |s| {
+        s.frame();
+        words(s, THREE, Field::Duration) == "00:03.50"
+            && words(s, EMPTY, Field::Duration) == "00:03.50"
+    });
+    std::fs::rename(&away, &file).unwrap();
+    s.until("and one read late", |s| {
+        s.frame();
+        words(s, THREE, Field::Duration) == "00:08.50"
+            && words(s, EMPTY, Field::Duration) == "00:08.50"
+    });
+}
+
+#[test]
+fn a_running_group_counts_with_a_bar() {
+    use openlab_core::protocol::TransportAction as T;
+    let mut s = lengths_show();
+    crossfade(&mut s, THREE, true, 3.0);
+    for (group, length, at) in [(TIMELINE, 10.0, "00:10.00"), (THREE, 14.0, "00:14.00")] {
+        reads(&mut s, Field::Duration, &[(group, at)], "at rest");
+        assert!(bar_in(&s, group, Field::Duration).is_none());
+        start(&mut s, group);
+        s.advance(3.0);
+        run_to(&mut s, "counting up", |s| {
+            near(s, group, Field::Duration, read(s, group, Field::Duration))
+                && read(s, group, Field::Duration) >= 2.9
+        });
+        assert!(near(&s, group, Field::Duration, 3.0));
+        assert!((part(&s, group, Field::Duration) - 3.0 / length).abs() < 0.03);
+        assert!(green(&s, group, Field::Duration));
+
+        transport(&mut s, T::Pause { cue: gl(group) });
+        run_to(&mut s, "held", |s| yellow(s, group, Field::Duration));
+        s.advance(0.2);
+        let held = words(&s, group, Field::Duration);
+        s.advance(1.0);
+        assert_eq!(words(&s, group, Field::Duration), held);
+        transport(&mut s, T::Resume { cue: gl(group) });
+        run_to(&mut s, "green again", |s| green(s, group, Field::Duration));
+        s.advance(1.0);
+        assert!(read(&s, group, Field::Duration) > 3.9);
+
+        stop_all(&mut s);
+        run_to(&mut s, "at rest", |s| {
+            words(s, group, Field::Duration) == at && bar_in(s, group, Field::Duration).is_none()
+        });
+    }
+    // Next by hand: the length stays and the count goes on.
+    start(&mut s, THREE);
+    s.advance(2.0);
+    transport(&mut s, T::PlaylistNext { cue: gl(THREE) });
+    s.advance(1.0);
+    assert!(near(&s, THREE, Field::Duration, 3.0));
+    assert!((part(&s, THREE, Field::Duration) - 3.0 / 14.0).abs() < 0.03);
+    // An edit while it runs changes the length, and so the bar, at once.
+    prop(&mut s, gl(C), CueProperty::PreWait { value: 6.0 });
+    run_to(&mut s, "the new bar", |s| {
+        (part(s, THREE, Field::Duration) - read(s, THREE, Field::Duration) as f32 / 20.0).abs()
+            < 0.01
+    });
+    stop_all(&mut s);
+    run_to(&mut s, "at rest", |s| {
+        words(s, THREE, Field::Duration) == "00:20.00"
+            && bar_in(s, THREE, Field::Duration).is_none()
+    });
+    // Loaded to a time: the point, yellow.
+    let cue = gl(TIMELINE);
+    transport(&mut s, T::Load { cue, at: 5.0 });
+    run_to(&mut s, "loaded", |s| {
+        words(s, TIMELINE, Field::Duration) == "00:05.00"
+    });
+    assert!((part(&s, TIMELINE, Field::Duration) - 0.5).abs() < 0.01);
+    assert!(yellow(&s, TIMELINE, Field::Duration));
+    stop_all(&mut s);
+    run_to(&mut s, "at rest", |s| {
+        words(s, TIMELINE, Field::Duration) == "00:10.00"
+    });
+    start(&mut s, TIMELINE);
+    s.advance(11.0);
+    run_to(&mut s, "over", |s| {
+        words(s, TIMELINE, Field::Duration) == "00:10.00"
+            && bar_in(s, TIMELINE, Field::Duration).is_none()
+    });
+}
+
+#[test]
+fn past_its_length_or_without_one() {
+    let mut s = lengths_show();
+    group_mode(&mut s, PLAYLIST, playlist_mode(true, false));
+    kind_field(&mut s, 32, "last_slice_play_count", serde_json::json!(0));
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(PLAYLIST, "00:15.00"), (TIMELINE, "00:10.00")],
+        "one pass",
+    );
+    reparent(&mut s, gl(RANDOM), Some(THREE), 3);
+    reads(&mut s, Field::Duration, &[(THREE, "00:00.00")], "unknown");
+    for group in [PLAYLIST, TIMELINE, THREE, START_FIRST, ENTER, RANDOM] {
+        start(&mut s, group);
+    }
+    s.advance(4.0);
+    run_to(&mut s, "counting", |s| {
+        read(s, PLAYLIST, Field::Duration) >= 3.9
+    });
+    assert_eq!(words(&s, THREE, Field::Duration), "00:00.00");
+    assert!(bar_in(&s, THREE, Field::Duration).is_none());
+    for group in [START_FIRST, ENTER, RANDOM] {
+        // A random group inside a playlist is closed in its new place.
+        assert_eq!(words(&s, group, Field::Duration), "", "no length");
+        assert!(bar_in(&s, group, Field::Duration).is_none());
+    }
+    assert!(near(
+        &s,
+        11,
+        Field::Duration,
+        read(&s, PLAYLIST, Field::Duration)
+    ));
+    s.advance(13.0);
+    run_to(&mut s, "past the length", |s| {
+        [PLAYLIST, TIMELINE]
+            .iter()
+            .all(|g| bar_in(s, *g, Field::Duration).is_none())
+    });
+    for group in [PLAYLIST, TIMELINE] {
+        assert_eq!(s.store().state(gl(group)).state, WireCueState::Running);
+    }
+    s.advance(1.0);
+    assert_eq!(
+        [PLAYLIST, TIMELINE, THREE].map(|g| words(&s, g, Field::Duration)),
+        ["00:15.00", "00:10.00", "00:00.00"]
+    );
+}
+
+#[test]
+fn a_group_counts_down() {
+    use openlab_core::protocol::TransportAction as T;
+    let mut s = lengths_show();
+    group_mode(&mut s, PLAYLIST, playlist_mode(true, false));
+    count_other_way(&mut s, strings::DURATION);
+    reads(
+        &mut s,
+        Field::Duration,
+        &[
+            (TIMELINE, "00:10.00"),
+            (PLAYLIST, "00:15.00"),
+            (EMPTY, "00:00.00"),
+            (RANDOM, ""),
+        ],
+        "the full length at rest",
+    );
+    start(&mut s, PLAYLIST);
+    start(&mut s, RANDOM);
+    s.advance(3.0);
+    run_to(&mut s, "the time left", |s| {
+        read(s, PLAYLIST, Field::Duration) <= 12.1
+    });
+    assert!(near(&s, PLAYLIST, Field::Duration, 12.0));
+    assert!((part(&s, PLAYLIST, Field::Duration) - 0.2).abs() < 0.03);
+    assert_eq!(words(&s, RANDOM, Field::Duration), "");
+    transport(&mut s, T::Pause { cue: gl(PLAYLIST) });
+    run_to(&mut s, "held", |s| yellow(s, PLAYLIST, Field::Duration));
+    assert!(near(&s, PLAYLIST, Field::Duration, 12.0));
+    transport(&mut s, T::Resume { cue: gl(PLAYLIST) });
+    s.advance(13.0);
+    run_to(&mut s, "past the length", |s| {
+        bar_in(s, PLAYLIST, Field::Duration).is_none()
+    });
+    assert_eq!(words(&s, PLAYLIST, Field::Duration), "00:15.00");
+    count_other_way(&mut s, strings::DURATION);
+    stop_all(&mut s);
+    start(&mut s, PLAYLIST);
+    s.advance(3.0);
+    run_to(&mut s, "up again", |s| {
+        read(s, PLAYLIST, Field::Duration) >= 2.9 && near(s, PLAYLIST, Field::Duration, 3.0)
+    });
+}
+
+#[test]
+fn playlist_children_show_the_time_to_the_next() {
+    let mut s = lengths_show();
+    let post = Field::PostWait;
+    reads(
+        &mut s,
+        post,
+        &[(A, "00:10.00"), (B, "00:05.00"), (C, "00:00.00")],
+        "to the next",
+    );
+    prop(&mut s, gl(A), CueProperty::PostWait { value: 8.0 });
+    crossfade(&mut s, THREE, true, 3.0);
+    reads(
+        &mut s,
+        post,
+        &[(A, "00:07.00"), (B, "00:02.00"), (C, "00:00.00")],
+        "crossfading",
+    );
+    group_mode(&mut s, THREE, playlist_mode(true, false));
+    reads(&mut s, post, &[(C, "00:02.00")], "looping");
+
+    // Neither the cell nor the inspector's box can be typed in.
+    let title = title_of(&s, gl(A));
+    // Apart from the clicks before, so that it counts as a double one.
+    s.h.run_steps(60);
+    s.double_click_at(s.cell(&title, post));
+    s.settle();
+    assert!(s.window().editing.is_none(), "the cell does not open");
+    s.key(NONE, Key::W);
+    assert!(s.window().editing.is_none());
+    let name = strings::field(Field::PostWait);
+    assert!(!enabled(&s, Role::TextInput, name));
+    assert_eq!(field_text(&s, name), "00:07.000");
+    // Read out as drawn.
+    let said = said_of(&s, &title);
+    let join = strings::spoken::post_wait(7.0);
+    assert!(said.contains(&join), "{said}");
+
+    // Several together: the box types into the ones that can, the child's own stays.
+    let other = title_of(&s, gl(31));
+    s.click_at(s.row(&other).center(), CTRL);
+    s.settle();
+    assert_eq!(s.selected().len(), 2);
+    assert!(enabled(&s, Role::TextInput, name));
+    type_in(&mut s, name, "6");
+    assert_eq!(s.store().cue(gl(31)).unwrap().post_wait, 6.0);
+    assert_eq!(s.store().cue(gl(A)).unwrap().post_wait, 8.0);
+
+    // Out of the playlist its own value is back, and can be typed.
+    reparent(&mut s, gl(A), None, 0);
+    reads(&mut s, post, &[(A, "00:08.00")], "moved out");
+    s.h.run_steps(60);
+    s.double_click_at(s.cell(&title, post));
+    assert!(s.window().editing.is_some(), "the cell opens");
+    s.type_text("9");
+    // Moved back while it is being typed in, the cell is only shown again.
+    reparent(&mut s, gl(A), Some(THREE), 0);
+    open_group(&mut s, THREE, Key::ArrowRight);
+    reads(&mut s, post, &[(A, "00:07.00")], "moved back");
+    assert!(s.window().editing.is_none(), "the cell is only shown");
+    assert_eq!(s.store().cue(gl(A)).unwrap().post_wait, 8.0);
+}
+
+#[test]
+fn the_time_to_the_join_counts() {
+    use openlab_core::protocol::TransportAction as T;
+    let mut s = lengths_show();
+    let post = Field::PostWait;
+    crossfade(&mut s, THREE, true, 3.0);
+    reads(&mut s, post, &[(A, "00:07.00"), (B, "00:02.00")], "at rest");
+    start(&mut s, THREE);
+    s.advance(3.0);
+    run_to(&mut s, "counting", |s| read(s, A, post) >= 2.9);
+    assert!(near(&s, A, post, 3.0));
+    assert!((part(&s, A, post) - 3.0 / 7.0).abs() < 0.04);
+    assert!(green(&s, A, post));
+    assert!(bar_in(&s, B, post).is_none());
+    transport(&mut s, T::Pause { cue: gl(THREE) });
+    run_to(&mut s, "held", |s| yellow(s, A, post));
+    s.advance(1.0);
+    assert!(near(&s, A, post, 3.0));
+    count_other_way(&mut s, strings::POST_WAIT);
+    assert!(near(&s, A, post, 4.0), "the time left");
+    assert_eq!(words(&s, B, post), "00:02.00");
+    count_other_way(&mut s, strings::POST_WAIT);
+    transport(&mut s, T::Resume { cue: gl(THREE) });
+    s.advance(5.0);
+    run_to(&mut s, "after the join", |s| {
+        words(s, A, post) == "00:07.00" && bar_in(s, A, post).is_none()
+    });
+    assert!(
+        s.store().state(gl(A)).state != WireCueState::Idle,
+        "fading out"
+    );
+    run_to(&mut s, "B counts its own", |s| bar_in(s, B, post).is_some());
+
+    // Next by hand: the old child's cell rests, the new one's counts.
+    stop_all(&mut s);
+    run_to(&mut s, "stopped", |s| s.store().progress.is_empty());
+    start(&mut s, THREE);
+    s.advance(2.0);
+    transport(&mut s, T::PlaylistNext { cue: gl(THREE) });
+    s.advance(1.0);
+    run_to(&mut s, "B counts, A does not", |s| {
+        bar_in(s, B, post).is_some() && bar_in(s, A, post).is_none()
+    });
+    assert_eq!(words(&s, A, post), "00:07.00");
+
+    // Loaded past the join: the value, no bar.
+    stop_all(&mut s);
+    run_to(&mut s, "stopped", |s| s.store().progress.is_empty());
+    let cue = gl(A);
+    transport(&mut s, T::Load { cue, at: 8.0 });
+    run_to(&mut s, "loaded", |s| {
+        words(s, A, Field::Duration) == "00:08.00"
+    });
+    assert_eq!(words(&s, A, post), "00:07.00");
+    assert!(bar_in(&s, A, post).is_none());
+    // Short of it, the cell stands at the point, yellow.
+    transport(&mut s, T::Load { cue, at: 3.0 });
+    run_to(&mut s, "loaded there", |s| words(s, A, post) == "00:03.00");
+    assert!((part(&s, A, post) - 3.0 / 7.0).abs() < 0.01);
+    assert!(yellow(&s, A, post));
+}
+
+/// The words drawn in a row, wherever its columns are.
+fn row_words(s: &Screen, n: u32) -> Vec<String> {
+    let row = s.row(&title_of(s, gl(n)));
+    let words = s.drawn_words().into_iter();
+    words
+        .filter(|(_, at, _)| row.contains(*at))
+        .map(|w| w.0)
+        .collect()
+}
+
+/// Whether the field of this name shows that its cues differ.
+fn says_mixed(s: &Screen, name: &str) -> bool {
+    let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+    let mut words = s.drawn_words().into_iter();
+    words.any(|(w, p, _)| w == strings::MIXED && at.contains(p))
+}
+
+#[test]
+fn group_lengths_in_show_mode_a_narrow_window_and_the_inspector() {
+    use openlab_app::ui::actions::Action;
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = lengths_show();
+    for group in [START_FIRST, ENTER, TIMELINE, PLAYLIST, RANDOM, THREE] {
+        open_group(&mut s, group, Key::ArrowLeft);
+    }
+    resize(&mut s, MIN_SIZE);
+    s.click(strings::action(Action::ToggleInspector));
+    prop(&mut s, gl(HOLD), CueProperty::Duration { value: 3700.0 });
+    run_to(&mut s, "over an hour", |s| {
+        row_words(s, INTERVAL).contains(&"1:01:40.00".to_owned())
+    });
+    assert!(
+        row_words(&s, HOLD).contains(&"1:01:40.00".to_owned()),
+        "not cut"
+    );
+
+    start(&mut s, THREE);
+    s.advance(5.0);
+    let drawn = |s: &mut Screen, when: &str| {
+        run_to_still(s);
+        let words = row_words(s, THREE);
+        let five = |w: &String| openlab_app::times::parse(w).is_some_and(|t| (t - 5.0).abs() < 0.2);
+        assert!(words.iter().any(five), "{when}: {words:?}");
+        let bars = row_bars(s, &title_of(s, gl(THREE)));
+        assert!((bars[0].1 - 0.25).abs() < 0.03, "{when}: {bars:?}");
+        let words = row_words(s, PLAYLIST);
+        assert!(words.contains(&"00:15.00".to_owned()), "{when}: {words:?}");
+    };
+    drawn(&mut s, "the least window");
+    open_group(&mut s, THREE, Key::ArrowRight);
+    drawn(&mut s, "expanded");
+    open_group(&mut s, THREE, Key::ArrowLeft);
+    drawn(&mut s, "collapsed");
+    let at = s.row(&title_of(&s, gl(THREE))).center();
+    for delta in [-2000.0, 2000.0] {
+        s.point(at);
+        s.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        s.h.run_steps(30);
+    }
+    drawn(&mut s, "scrolled away and back");
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+    s.settle();
+    drawn(&mut s, "Show Mode");
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.until("Edit Mode", |s| !s.h.state().client.docs()[0].show_mode());
+
+    // The Basics tab: greyed, in milliseconds, the length at rest and while running.
+    resize(&mut s, egui::vec2(1280.0, 1600.0));
+    s.click(strings::action(Action::ToggleInspector));
+    s.settle();
+    let name = strings::field(Field::Duration);
+    let select = |s: &mut Screen, cues: &[u32]| {
+        let title = title_of(s, gl(cues[0]));
+        click_main_row(s, &title);
+        for n in &cues[1..] {
+            let title = title_of(s, gl(*n));
+            s.click_at(s.row(&title).center(), CTRL);
+            s.settle();
+        }
+        tab(s, "Basics");
+        assert!(!enabled(s, Role::TextInput, name));
+    };
+    select(&mut s, &[THREE]);
+    assert_eq!(
+        field_text(&s, name),
+        "00:20.000",
+        "the length, not the count"
+    );
+    prop(&mut s, gl(C), CueProperty::PreWait { value: 1.5 });
+    s.until("the new length", |s| {
+        s.frame();
+        field_text(s, name) == "00:21.500"
+    });
+    select(&mut s, &[START_FIRST]);
+    assert_eq!(field_text(&s, name), "");
+    assert!(!says_mixed(&s, name));
+    select(&mut s, &[TIMELINE, PLAYLIST]);
+    assert_eq!(field_text(&s, name), "");
+    assert!(says_mixed(&s, name));
+    select(&mut s, &[START_FIRST, RANDOM]);
+    assert_eq!(field_text(&s, name), "");
+    assert!(!says_mixed(&s, name));
+    s.click(strings::POP_OUT);
+    s.settle();
+    s.frame();
+    assert_eq!(field_text(&s, name), "");
+}
+
+/// Two frames more, for a list whose size has changed.
+fn run_to_still(s: &mut Screen) {
+    s.frame();
+    s.frame();
+}

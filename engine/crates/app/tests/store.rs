@@ -110,6 +110,70 @@ fn every_golden_message_is_taken_without_a_fault() {
     assert!(seen > 50);
 }
 
+/// What the list shows for groups and playlist children: taken from the snapshot and each
+/// change, gone with a change that says neither and with the engine.
+#[test]
+fn shown_times_are_kept_until_their_cue_or_the_engine_goes() {
+    use openlab_core::protocol::CueShownTimes;
+    let times = |n, length, post_wait| CueShownTimes {
+        cue: cue_id(n),
+        length,
+        post_wait,
+    };
+    let mut first = snapshot(&workspace());
+    first.shown_times = vec![times(10, Some(15.0), None), times(11, None, Some(0.0))];
+    let mut held = Store::new(first);
+    assert_eq!(held.shown_length(cue_id(10)), Some(15.0));
+    assert_eq!(held.join(cue_id(11)), Some(0.0));
+    let before = held.durations_changed;
+    let changed = times(10, Some(0.0), Some(4.0));
+    runtime(&mut held, vec![RuntimeChange::ShownTimes(changed)]);
+    assert_eq!(held.shown_length(cue_id(10)), Some(0.0));
+    assert_eq!(held.join(cue_id(10)), Some(4.0));
+    assert!(
+        held.durations_changed > before,
+        "the columns are fitted again"
+    );
+    let gone = times(11, None, None);
+    runtime(&mut held, vec![RuntimeChange::ShownTimes(gone)]);
+    assert_eq!(held.join(cue_id(11)), None);
+    held.clear_runtime();
+    assert_eq!(held.shown_length(cue_id(10)), None);
+    assert_eq!(held.join(cue_id(10)), None);
+}
+
+/// An hour gone widens the time columns only for a cell that reads the time gone.
+#[test]
+fn a_group_past_its_length_does_not_read_its_time_gone() {
+    use openlab_app::ui::cue_list::reads_time_gone;
+    use openlab_core::protocol::{CueShownTimes, ProgressItem};
+    let mut engine = workspace();
+    let list = engine.cue_lists[0].id;
+    let group = CueKind::Group {
+        crossfade: Default::default(),
+        mode: GroupMode::Timeline,
+        children: Vec::new(),
+    };
+    engine.apply(add(list, None, 0, 10, group)).unwrap();
+    engine.apply(add(list, None, 1, 11, CueKind::Memo)).unwrap();
+    let mut first = snapshot(&engine);
+    first.shown_times = vec![CueShownTimes {
+        cue: cue_id(10),
+        length: Some(10.0),
+        post_wait: None,
+    }];
+    let held = Store::new(first);
+    let item = |n, remaining| ProgressItem {
+        cue: cue_id(n),
+        elapsed: 3700.0,
+        remaining,
+        position: None,
+    };
+    assert!(!reads_time_gone(&held, cue_id(10), &item(10, None)));
+    assert!(reads_time_gone(&held, cue_id(10), &item(10, Some(1.0))));
+    assert!(reads_time_gone(&held, cue_id(11), &item(11, None)));
+}
+
 #[test]
 fn edits_keep_the_store_equal_to_the_engine_and_a_cue_edit_is_made_in_place() {
     let mut engine = workspace();

@@ -55,7 +55,10 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
     let store = &view.doc.store;
     let on = field.is_typed_for(store, chosen.all());
     // Off for several cues, the field is empty rather than mixed, as the macOS app's.
-    let blank = !on && chosen.many();
+    // Groups' lengths are only shown, and still say that they differ.
+    let lengths = field == Field::Duration
+        && (chosen.iter()).all(|c| matches!(c.kind, CueKind::Group { .. }));
+    let blank = !on && chosen.many() && !lengths;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         label(ui, LEFT_LABEL, strings::field(field));
@@ -93,7 +96,8 @@ fn shown(store: &Store, field: Field, cue: &Cue) -> String {
     match field {
         Field::Duration if text.is_empty() => {
             let read = match cue.kind {
-                CueKind::Audio { .. } => false,
+                // A group with no length has an empty box.
+                CueKind::Audio { .. } | CueKind::Group { .. } => false,
                 CueKind::Video { .. } => matches!(
                     (store.durations.get(&cue.id)).and_then(|m| m.picture.as_ref()),
                     Some(ProbeReport::Still { .. })

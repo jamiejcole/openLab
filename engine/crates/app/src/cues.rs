@@ -175,6 +175,15 @@ pub fn duration(workspace: &Workspace, cue: &Cue, media: Option<&CueMediaDuratio
     }
 }
 
+/// A cue's length at rest as the list, the post-wait of one that auto-follows and the
+/// inspector read it: a group's is the engine's, any other cue's is [`duration`].
+pub fn resting_length(store: &Store, cue: &Cue) -> Option<f64> {
+    match cue.kind {
+        CueKind::Group { .. } => store.shown_length(cue.id),
+        _ => duration(store.workspace(), cue, store.durations.get(&cue.id)),
+    }
+}
+
 /// Whether a MIDI cue fades a value over a duration.
 fn fades(message: &openlab_core::MidiCue) -> bool {
     message.message_type == openlab_core::MidiMessageType::Voice
@@ -978,7 +987,7 @@ impl Field {
                 .to_owned(),
             Self::PreWait => times::precise(cue.pre_wait),
             Self::PostWait => times::precise(post_wait(store, cue)),
-            Self::Duration => duration(store.workspace(), cue, store.durations.get(&cue.id))
+            Self::Duration => resting_length(store, cue)
                 .map(times::precise)
                 .unwrap_or_default(),
         }
@@ -991,8 +1000,11 @@ impl Field {
             Self::Duration => {
                 duration_is_typed(store.workspace(), cue, store.durations.get(&cue.id))
             }
-            // An auto-follow cue goes on when it ends. A Wait cue's is its length: typing one sets both.
-            Self::PostWait => cue.continue_mode != ContinueMode::AutoFollow,
+            // An auto-follow cue goes on when it ends, and a playlist's child when its playlist
+            // says. A Wait cue's is its length: typing one sets both.
+            Self::PostWait => {
+                cue.continue_mode != ContinueMode::AutoFollow && store.join(cue.id).is_none()
+            }
             _ => true,
         }
     }
@@ -1014,6 +1026,10 @@ impl Field {
         cue: &Cue,
         text: &str,
     ) -> Result<Option<Command>, &'static str> {
+        // A playlist child's own post-wait is kept for when it leaves the playlist.
+        if self == Self::PostWait && store.join(cue.id).is_some() {
+            return Ok(None);
+        }
         let trimmed = text.trim();
         // A Target emptied clears what the cue has, also when it reads empty by now (its number
         // has come to mean something else): a field left as it opened is not asked about.
@@ -1081,8 +1097,12 @@ impl Field {
 
 /// What the Post-Wait column reads while nothing runs.
 pub fn post_wait(store: &Store, cue: &Cue) -> f64 {
+    // A playlist child's is its time to the next one, whatever its own is.
+    if let Some(join) = store.join(cue.id) {
+        return join;
+    }
     if cue.continue_mode == ContinueMode::AutoFollow
-        && let Some(length) = duration(store.workspace(), cue, store.durations.get(&cue.id))
+        && let Some(length) = resting_length(store, cue)
     {
         return length;
     }
