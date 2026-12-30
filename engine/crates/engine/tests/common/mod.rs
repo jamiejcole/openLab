@@ -142,15 +142,14 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Spawns `command` with stdin and stderr piped.
+    /// Spawns `command` with stdin and stderr piped. No other engine a test starts meanwhile
+    /// inherits the pipes: holding this one's stdin open, it would keep it running after [`Self`]
+    /// closed it.
     pub fn spawn(command: &mut Command) -> Self {
         let options: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
         let options = options.join(" ");
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        command.stdin(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = openlab_engine::platform::spawn::spawn(command).unwrap();
         let stderr = child.stderr.take().unwrap();
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
