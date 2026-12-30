@@ -49,10 +49,11 @@ final class PlaylistCrossfadeTests: XCTestCase {
 
     private var tabs: [String] { vc.tabView.tabViewItems.compactMap { $0.identifier as? String } }
 
-    private func select(_ cues: [ModelID], tab: String = "playlist") async {
+    private func select(_ cues: [ModelID], tab: String = "playlist") async throws {
         wc.cueList.selectAsUser(cues)
         await assertEventually("the inspector shows them") { self.vc.shownIDs == cues && self.tabs.contains(tab) }
-        vc.tabView.selectTabViewItem(withIdentifier: tab)
+        // Asked for by a name it does not have, the tab view would raise and end the whole run.
+        vc.tabView.selectTabViewItem(at: try XCTUnwrap(tabs.firstIndex(of: tab), "no tab \(tab)"))
         wc.window?.contentView?.layoutSubtreeIfNeeded()
     }
 
@@ -152,7 +153,7 @@ final class PlaylistCrossfadeTests: XCTestCase {
 
     /// Flow `the_playlist_tab_edits_undo_and_show_mode`.
     func testThePlaylistTabEditsUndoAndShowMode() async throws {
-        await select([house])
+        try await select([house])
         XCTAssertEqual(tabs, ["basics", "triggers", "mode", "playlist"])
         let live: [NSControl] = [panel.timeField, panel.outPopup, panel.inPopup, panel.resetButton]
         XCTAssertTrue(live.allSatisfy { !$0.isEnabled }, "off: greyed")
@@ -258,7 +259,7 @@ final class PlaylistCrossfadeTests: XCTestCase {
     /// A point put on one curve while a point of the other is chosen: only the new one is chosen, its place is
     /// what the boxes show, and Delete takes it alone.
     func testAPointAddedToTheOtherCurveIsTheOnlyOneChosen() async throws {
-        await select([house])
+        try await select([house])
         panel.onCheck.performClick(nil)
         try choose(panel.outPopup, loc("fade.shape.custom"))
         try choose(panel.inPopup, loc("fade.shape.linear"))
@@ -281,14 +282,14 @@ final class PlaylistCrossfadeTests: XCTestCase {
     /// The same flow's last part: two playlists chosen show what differs as mixed, and a change sets that part
     /// alone on both.
     func testThePlaylistTabEditsSeveralShowsWhatDiffersAndChangesItAlone() async throws {
-        await select([house])
+        try await select([house])
         vc.groupLoopCheck.performClick(nil)
         await assertEventually { self.vc.groupLoopCheck.state == .on && self.vc.pendingKinds.isEmpty }
-        await select([interval])
+        try await select([interval])
         try choose(panel.inPopup, loc("fade.shape.linear"))
         await assertEventually { self.crossfade(self.interval).fadeIn.shape.type == "linear" }
 
-        await select([house, interval])
+        try await select([house, interval])
         XCTAssertEqual(tabs, ["basics", "triggers", "mode", "playlist"])
         XCTAssertEqual(vc.groupLoopCheck.state, .mixed)
         XCTAssertEqual(vc.groupShuffleCheck.state, .off)
@@ -354,7 +355,7 @@ final class PlaylistCrossfadeTests: XCTestCase {
     /// Flow `narrow_window_and_the_crossfade_mark`.
     func testNarrowWindowAndTheCrossfadeMark() async throws {
         let window = try XCTUnwrap(wc.window)
-        await select([house])
+        try await select([house])
         panel.onCheck.performClick(nil)
         await assertEventually { self.crossfade(self.house).on }
         try choose(panel.outPopup, loc("fade.shape.custom"))
@@ -434,7 +435,7 @@ final class PlaylistCrossfadeTests: XCTestCase {
 
     /// An auditioned playlist's cue on its way out keeps the audition mark: it never reads as heard in the house.
     func testAnAuditionedCueOnItsWayOutStillReadsAsAnAudition() async throws {
-        await select([house])
+        try await select([house])
         panel.onCheck.performClick(nil)
         await assertEventually { self.crossfade(self.house).on }
         guard case .success = await store.transport(.start(cue: house, audition: true)) else { return XCTFail("start") }
@@ -452,7 +453,7 @@ final class PlaylistCrossfadeTests: XCTestCase {
         let row = try XCTUnwrap(WarningRows.make(store: store).first { $0.cue == chime })
         XCTAssertTrue(row.broken)
         XCTAssertTrue(row.detail.contains(why), row.detail)
-        await select([interval])
+        try await select([interval])
         try type(panel.timeField, "0.5")
         await assertEventually("mended") { self.mark(self.chime) == nil }
         XCTAssertNil(WarningRows.make(store: store).first { $0.cue == chime })
