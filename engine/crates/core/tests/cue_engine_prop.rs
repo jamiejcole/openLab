@@ -270,6 +270,21 @@ fn group_mode(n: u8) -> GroupMode {
     }
 }
 
+/// A group's crossfade: 0 s to 1 s, its sides whole or in part.
+fn crossfade(on: bool, n: u8) -> Box<PlaylistCrossfade> {
+    let side = |part: bool| CrossfadeSide {
+        start: if part { 0.25 } else { 0.0 },
+        end: if part { 0.75 } else { 1.0 },
+        ..Default::default()
+    };
+    Box::new(PlaylistCrossfade {
+        on,
+        duration: f64::from(n % 6) * 0.2,
+        fade_out: side(n % 5 == 1),
+        fade_in: side(n % 5 == 2),
+    })
+}
+
 fn attach(stack: &mut [Cue], top: &mut Vec<Cue>, c: Cue) {
     match stack.last_mut().map(|g| &mut g.kind) {
         Some(CueKind::Group { children, .. }) => children.push(c),
@@ -343,7 +358,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 k
             }
             4 => CueKind::Group {
-                crossfade: Default::default(),
+                crossfade: crossfade(s.flag, s.target),
                 mode: group_mode(s.group_mode),
                 children: vec![],
             },
@@ -409,7 +424,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 effects: Default::default(),
             },
             _ => CueKind::Group {
-                crossfade: Default::default(),
+                crossfade: crossfade(s.flag, s.target),
                 mode: group_mode(s.group_mode),
                 children: vec![],
             },
@@ -1697,6 +1712,8 @@ struct Outcome {
 }
 
 struct Run {
+    /// Where a crossfade last sent the rise and the fall of each run's voice.
+    crossed: BTreeMap<RunId, (Option<CrossTo>, Option<CrossTo>)>,
     ws: Workspace,
     engine: CueEngine,
     last: Option<Workspace>,
@@ -1799,6 +1816,7 @@ impl Run {
         let seen: BTreeSet<CueId> = ids.iter().copied().collect();
         let dup = seen.len() != ids.len();
         Self {
+            crossed: BTreeMap::new(),
             ws,
             engine: CueEngine::new(EngineConfig::new(1000, case.lookahead, 7).unwrap()),
             last: None,
@@ -1907,6 +1925,38 @@ impl Run {
         !self.dup
     }
 
+    /// Keeps `crossed` up with `actions`: only a voice that was started is crossfaded.
+    fn follow_crossfades(&mut self, actions: &[Action]) -> Check {
+        for action in actions {
+            match action {
+                Action::StartVoice { run, .. } => {
+                    self.crossed.insert(*run, (None, None));
+                }
+                Action::CrossVoice { run, side, to, .. } => {
+                    let sides = self.crossed.get_mut(run);
+                    prop_assert!(sides.is_some(), "a crossfade of {:?}, not started", run);
+                    if let Some((rise, fall)) = sides {
+                        match side {
+                            CrossSide::Rise => *rise = Some(*to),
+                            CrossSide::Fall => *fall = Some(*to),
+                        }
+                    }
+                }
+                Action::ResumeVoice {
+                    paused: from, run, ..
+                }
+                | Action::SeekVoice { from, run, .. }
+                | Action::RelocateVoice { from, run, .. } => {
+                    if let Some(sides) = self.crossed.remove(from) {
+                        self.crossed.insert(*run, sides);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// One `handle` call, with the per-call rules.
     fn call(&mut self, input: Input, kind: Kind) -> Check {
         if kind == Kind::PreviewSide {
@@ -1929,6 +1979,7 @@ impl Run {
             self.engine.runs_match(),
             "what is kept of the runs is stale"
         );
+        self.follow_crossfades(&actions)?;
         // Reset All: the workspace as just opened (only static problems remain).
         if is_reset_all {
             prop_assert!(self.engine.next_deadline().is_none());
@@ -1998,6 +2049,12 @@ impl Run {
                         self.previewing.insert(*cue);
                     } else {
                         self.previewing.remove(cue);
+                    }
+                }
+                Action::CrossfadeChanged { out, at, .. } => {
+                    prop_assert!(*at <= horizon);
+                    if *out {
+                        self.reached.insert("crossfaded out");
                     }
                 }
                 Action::TailChanged { cue, tailing, at } => {
@@ -3311,15 +3368,17 @@ impl Run {
                 Input::Tick
             }
             16 => {
-                // Model edit: reverse a group's children, or change its mode.
+                // Model edit: reverse a group's children, or change its mode or its crossfade.
                 if let Some(CueKind::Group {
-                    crossfade: _,
+                    crossfade: blend,
                     mode,
                     children,
                 }) = find_mut(&mut self.ws.cue_lists[0].cues, target).map(|c| &mut c.kind)
                 {
                     if s.b.is_multiple_of(2) {
                         children.reverse();
+                    } else if s.b % 8 == 7 {
+                        *blend = crossfade(!blend.on, s.b / 8);
                     } else {
                         if matches!(mode, GroupMode::Playlist { shuffle: true, .. }) {
                             self.edited_from_shuffled.insert(target);
@@ -3965,6 +4024,23 @@ impl Run {
             self.flush_previews()?;
             self.settle()?;
         }
+        if quiet {
+            // What plays on for ever has come up and does not fall.
+            for (id, state) in self.engine.cue_states() {
+                let sides = self
+                    .engine
+                    .run_of(id)
+                    .and_then(|run| self.crossed.get(&run));
+                if let Some((rise, fall)) = sides
+                    && state == CueState::Running
+                {
+                    let up = matches!(rise, None | Some(CrossTo::Full))
+                        && !matches!(fall, Some(CrossTo::Silence));
+                    prop_assert!(up, "cue {} left at {:?}, {:?}", id, rise, fall);
+                    prop_assert!(!self.engine.is_crossfading_out(id));
+                }
+            }
+        }
         // (A duplicate id shares one runtime between two cues, possibly of different kinds.)
         if quiet && self.unique_ids() {
             // Nothing scheduled and nothing owed: every cue that is not idle is waiting for the
@@ -4218,8 +4294,97 @@ fn follow_case() -> impl Strategy<Value = Case> {
         })
 }
 
+/// A playlist that crossfades, of sounds, movies, waits, memos and a group, and a cue that
+/// follows it; the operator starts it, moves it on and back, stops, pauses, loads and edits it and
+/// what is in it, while its voices end and fail.
+fn crossfading_case() -> impl Strategy<Value = Case> {
+    let plain = |kind: u8, level: u8| Spec {
+        kind,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: true,
+        dup: false,
+        level,
+        group_mode: 0,
+        target: 1,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let list = (4u8..7, any::<u8>(), 12u8..16).prop_map(move |(group_mode, target, second)| Spec {
+        group_mode,
+        target,
+        second,
+        mode: 2,
+        flag: true,
+        ..plain(4, 0)
+    });
+    let kinds = [2u8, 2, 2, 14, 15, 32, 36, 1, 0, 4];
+    let child = (
+        0..kinds.len(),
+        0u8..4,
+        prop::bool::weighted(0.9),
+        1u8..3,
+        any::<u8>(),
+    );
+    let child = child.prop_map(move |(kind, pre, armed, level, n)| Spec {
+        pre: u8::from(pre == 3),
+        armed,
+        target: n,
+        group_mode: if n % 2 == 0 { 0 } else { 4 },
+        flag: n % 4 == 1,
+        post: n % 3,
+        ..plain(kinds[kind], level)
+    });
+    let ops = [
+        2u8, 2, 2, 2, 2, 1, 0, 0, 3, 4, 4, 5, 5, 6, 12, 12, 13, 11, 14, 15, 16, 20, 21, 22, 31, 36,
+    ];
+    let step =
+        (0u64..700, 0..ops.len(), any::<u8>(), any::<u8>()).prop_map(move |(dt, op, a, b)| Step {
+            dt,
+            op: ops[op],
+            a,
+            b,
+        });
+    (
+        list,
+        prop::collection::vec(child, 1..6),
+        prop::collection::vec(step, 1..30),
+        0u64..64,
+    )
+        .prop_map(move |(list, children, mut steps, lookahead)| {
+            // It is started first.
+            steps.insert(
+                0,
+                Step {
+                    dt: 0,
+                    op: 1,
+                    a: 0,
+                    b: 0,
+                },
+            );
+            let mut specs = vec![list];
+            specs.extend(children);
+            specs.push(plain(1, 0));
+            Case {
+                specs,
+                steps,
+                lookahead,
+                min_go: 0,
+                panic: 1,
+            }
+        })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(prop_cases(256)))]
+
+    /// The rules of `engine_invariants` in shows where cues rise and fall most of the time.
+    #[test]
+    fn crossfading_playlists_keep_the_rules(case in crossfading_case()) {
+        invariants(&case)?;
+    }
 
     /// Loading a Wait, Fade, memo or control cue (armed or not) to a time at or past
     /// `pre-wait + action` leaves it loaded, holding nothing (the cue it auto-continues into is
@@ -4337,7 +4502,9 @@ effects: Default::default(),
     }
 
     #[test]
-    fn auditions_never_change_what_the_show_plays(case in case()) {
+    fn auditions_never_change_what_the_show_plays(
+        case in prop_oneof![2 => case(), 1 => crossfading_case()],
+    ) {
         auditions_beside_the_show(&case)?;
     }
 
@@ -4379,7 +4546,7 @@ effects: Default::default(),
 
     #[test]
     fn the_deadlines_kept_in_order_are_those_of_a_plain_look(
-        case in case(),
+        case in prop_oneof![2 => case(), 1 => crossfading_case()],
         edits in prop::collection::vec((0u8..14, any::<u8>(), any::<u8>()), 40),
     ) {
         deadlines_in_order(&case, &edits)?;
@@ -5053,7 +5220,7 @@ fn aimed_lists(cues: &[Aimed]) -> Workspace {
             }
         } else if grouped {
             let around = CueKind::Group {
-                crossfade: Default::default(),
+                crossfade: crossfade(at % 3 == 0, at),
                 mode: group_mode(at),
                 children: vec![c],
             };
@@ -5238,6 +5405,7 @@ fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
                     | Action::AuditionChanged { .. }
                     | Action::AuditionStateChanged { .. }
                     | Action::TailChanged { .. }
+                    | Action::CrossfadeChanged { .. }
                     | Action::PreviewChanged { .. }
                     | Action::PreviewFading { .. }
                     | Action::Warning(_)
@@ -6287,8 +6455,13 @@ fn the_generator_reaches_what_the_rules_are_about() {
     let mut reached: BTreeMap<&'static str, u32> = BTreeMap::new();
     let strategy = case();
     // (1000 cases: chain-limit cuts are rare and need a cycle in the generated show.)
-    for _ in 0..1000 {
-        let case = strategy.new_tree(&mut runner).unwrap().current();
+    let blended = crossfading_case();
+    for n in 0..1040 {
+        let case = if n < 1000 {
+            strategy.new_tree(&mut runner).unwrap().current()
+        } else {
+            blended.new_tree(&mut runner).unwrap().current()
+        };
         let out = run(&case, true).unwrap_or_else(|e| panic!("{e}"));
         lost.extend(out.lost.iter().copied());
         for what in out.reached {
@@ -6331,6 +6504,7 @@ fn the_generator_reaches_what_the_rules_are_about() {
         "own panic",
         "own panic in a batch",
         "own panic faded out",
+        "crossfaded out",
         "preview fading in a panic",
         "held picture checked",
         "held picture stopped",
@@ -7076,4 +7250,412 @@ fn a_start_taken_back_before_anyone_heard_of_it_unloads_nothing() {
         panic: 0,
     })
     .unwrap();
+}
+
+/// A child of the playlists below: its kind (0 to 4 a sound, 5 a wait, 6 a group, 7 a memo), what it
+/// lasts beyond the crossfade, whether it has a pre-wait and whether it is armed.
+type Child = (u8, u64, bool, bool);
+
+/// The child that plays: from its action's start to its end, and what of that it has done.
+#[derive(Clone, Copy)]
+struct Turn {
+    i: usize,
+    start: u64,
+    end: u64,
+    began: bool,
+    fell: bool,
+}
+
+/// What a playlist of children does by the rules alone: the samples its children start, begin to fall
+/// and end on, worked out anew without the engine. In the playlist's own time, which a pause stops.
+struct Course<'c> {
+    children: &'c [Child],
+    x: u64,
+    loops: bool,
+    now: Option<Turn>,
+    /// Where the next is looked for from.
+    from: usize,
+    /// Falls without the playlist waiting for them: which one, and until when.
+    leaving: Vec<(usize, u64)>,
+    starts: Vec<(u64, usize)>,
+    falls: Vec<(u64, usize)>,
+    ends: Vec<(u64, usize)>,
+    /// When it is over, and whether what follows it starts then.
+    over: Option<(u64, bool)>,
+    cut_short: bool,
+}
+
+const CHILD_PRE: u64 = 40;
+
+impl Course<'_> {
+    fn sounds(&self, i: usize) -> bool {
+        self.children[i].0 < 5
+    }
+
+    fn length(&self, i: usize) -> u64 {
+        // Long enough that a child of a loop is well under way when its turn comes again.
+        self.x + 250 + self.children[i].1
+    }
+
+    /// The next child that plays starts on `t`. `alone`: only if it is not the one that plays.
+    fn arrive(&mut self, t: u64, alone: bool) -> bool {
+        let n = self.children.len();
+        for k in 0..n {
+            let i = self.from + k;
+            if i >= n && !self.loops {
+                break;
+            }
+            let i = i % n;
+            let (kind, _, pre, armed) = self.children[i];
+            if !armed || kind == 7 {
+                continue;
+            }
+            if alone && self.now.is_some_and(|now| now.i == i) {
+                return false;
+            }
+            // It is cut if it still falls.
+            for (_, end) in self.leaving.extract_if(.., |(of, _)| *of == i) {
+                self.ends.push((t.min(end), i));
+            }
+            let start = t + if pre { CHILD_PRE } else { 0 };
+            self.now = Some(Turn {
+                i,
+                start,
+                end: start + self.length(i),
+                began: false,
+                // A wait runs its whole time.
+                fell: kind == 5,
+            });
+            self.from = i + 1;
+            self.cut_short = false;
+            return true;
+        }
+        false
+    }
+
+    /// Everything the playlist does by itself up to and on `t`.
+    fn until(&mut self, t: u64) {
+        while self.over.is_none() {
+            let left = self.leaving.iter().copied().min_by_key(|(_, end)| *end);
+            // What the one playing does next: start, fall, end.
+            let next = self.now.map(|n| match (n.began, n.fell) {
+                (false, _) => n.start,
+                (true, false) => n.end - self.x,
+                (true, true) => n.end,
+            });
+            let left_first = left.filter(|(_, end)| next.is_none_or(|n| *end <= n));
+            if let Some((i, end)) = left_first {
+                if end > t {
+                    return;
+                }
+                self.leaving.retain(|l| *l != (i, end));
+                self.ends.push((end, i));
+                if self.leaving.is_empty() && self.now.is_none() {
+                    self.over = Some((end, !self.cut_short));
+                }
+                continue;
+            }
+            let (Some(at), Some(now)) = (next, self.now.as_mut()) else {
+                return;
+            };
+            if at > t {
+                return;
+            }
+            let Turn { i, end, .. } = *now;
+            if !now.began {
+                now.began = true;
+                self.starts.push((at, i));
+            } else if !now.fell {
+                now.fell = true;
+                self.falls.push((at, i));
+                if self.arrive(at, true) {
+                    self.leaving.push((i, end));
+                }
+            } else {
+                self.ends.push((end, i));
+                self.now = None;
+                if !self.arrive(end, false) && self.leaving.is_empty() {
+                    self.over = Some((end, true));
+                }
+            }
+        }
+    }
+
+    /// The operator moves it on at `t`.
+    fn next(&mut self, t: u64) {
+        if let Some(now) = self.now.take().filter(|now| now.began) {
+            if self.sounds(now.i) {
+                if !now.fell {
+                    self.falls.push((t, now.i));
+                }
+                self.leaving.push((now.i, now.end.min(t + self.x)));
+            } else {
+                self.ends.push((t, now.i));
+            }
+        }
+        if !self.arrive(t, false) && self.leaving.is_empty() {
+            self.over = Some((t, true));
+        }
+        self.until(t);
+    }
+
+    /// The one it waits for is stopped at `t` while another falls.
+    fn stop_arriving(&mut self, t: u64) {
+        if let Some(now) = self.now.take() {
+            if now.began {
+                self.ends.push((t, now.i));
+            }
+            self.cut_short = true;
+        }
+    }
+}
+
+/// A playlist that crossfades beside [`Course`]: moved on by hand, paused, one of two stopped, panicked.
+fn a_playlists_course(
+    children: &[Child],
+    (x, loops): (u64, bool),
+    steps: &[(u64, u8, u64)],
+) -> Check {
+    let kids: Vec<Cue> = (0u128..)
+        .zip(children)
+        .map(|(i, (kind, more, pre, armed))| {
+            let seconds = (x + 250 + more) as f64 / 1000.0;
+            let kind = match kind {
+                0..=4 => audio(),
+                5 => CueKind::Wait { duration: seconds },
+                6 => group(vec![cue(200 + i, CueKind::Wait { duration: seconds })]),
+                _ => CueKind::Memo,
+            };
+            let mut c = cue(100 + i, kind);
+            c.pre_wait = if *pre { CHILD_PRE as f64 / 1000.0 } else { 0.0 };
+            c.armed = *armed;
+            c
+        })
+        .collect();
+    let mut playlist = cue(
+        1,
+        CueKind::Group {
+            crossfade: Box::new(PlaylistCrossfade {
+                on: true,
+                duration: x as f64 / 1000.0,
+                ..Default::default()
+            }),
+            mode: GroupMode::Playlist {
+                loop_: loops,
+                shuffle: false,
+            },
+            children: kids,
+        },
+    );
+    playlist.second_trigger = SecondTrigger::PlayNext;
+    playlist.continue_mode = ContinueMode::AutoFollow;
+    let ws = workspace(vec![playlist, cue(2, CueKind::Wait { duration: 1.0 })]);
+    let mut course = Course {
+        children,
+        x,
+        loops,
+        now: None,
+        from: 0,
+        leaving: vec![],
+        starts: vec![],
+        falls: vec![],
+        ends: vec![],
+        over: None,
+        cut_short: false,
+    };
+    let child = |id: CueId| {
+        let n = id.0.as_u128();
+        (100..200).contains(&n).then(|| (n - 100) as usize)
+    };
+    let length = |i: usize| x + 250 + children[i].1;
+    let mut engine = CueEngine::new(EngineConfig::new(1000, 0, 1).unwrap());
+    let (mut now, mut held) = (0, 0);
+    let (mut starts, mut falls, mut ends) = (vec![], vec![], vec![]);
+    let mut follows: Vec<u64> = vec![];
+    let mut did = |engine: &mut CueEngine, input: Input, now: u64, held: u64| -> Check {
+        let mut inputs = vec![input];
+        while let Some(input) = inputs.pop() {
+            let mut last = None;
+            let mut voices: BTreeMap<CueId, u64> = BTreeMap::new();
+            let told = format!("{input:?}");
+            let actions = handle_as_binary(engine, &ws, &mut last, input, now);
+            if std::env::var_os("OPENLAB_PROP_TRACE").is_some() {
+                eprintln!("t={now} {told}\n    -> {actions:?}");
+            }
+            for action in actions {
+                match action {
+                    Action::StateChanged { cue, state, at } => match (state, child(cue)) {
+                        (CueState::Running, Some(i)) => {
+                            // Told again as it is resumed.
+                            if !starts
+                                .iter()
+                                .rev()
+                                .zip(0..children.len() + 9)
+                                .any(|((_, s), _)| *s == i)
+                                || ends.iter().filter(|(_, e)| *e == i).count()
+                                    == starts.iter().filter(|(_, s)| *s == i).count()
+                            {
+                                starts.push((at - held, i));
+                            }
+                        }
+                        (CueState::Idle, Some(i)) => {
+                            let ran = starts.iter().filter(|(_, s)| *s == i).count();
+                            if ran > ends.iter().filter(|(_, e)| *e == i).count() {
+                                ends.push((at - held, i));
+                            }
+                        }
+                        (CueState::Running, None) if cue == cue_id(2) => follows.push(at - held),
+                        _ => {}
+                    },
+                    Action::StartVoice { cue, run, at, .. } => {
+                        voices.insert(cue, at);
+                        if let Some(i) = child(cue) {
+                            let frames = length(i);
+                            inputs.push(Input::ActionLength { cue, run, frames });
+                        }
+                    }
+                    Action::CrossfadeChanged { cue, out, at } => {
+                        prop_assert!(out, "it came back");
+                        falls.push((at - held, child(cue).unwrap()));
+                    }
+                    Action::CrossVoice {
+                        cue,
+                        at,
+                        side: CrossSide::Rise,
+                        to: CrossTo::Silence,
+                        ..
+                    } => {
+                        prop_assert_eq!(voices.remove(&cue), Some(at), "heard before it is silent");
+                    }
+                    _ => {}
+                }
+            }
+            prop_assert!(voices.is_empty(), "comes in at full: {:?}", voices);
+        }
+        Ok(())
+    };
+    let lengths = (0..children.len())
+        .filter(|i| children[*i].0 < 5)
+        .map(|i| (cue_id(100 + i as u128), Some(length(i))))
+        .collect();
+    did(&mut engine, Input::CueLengths { lengths }, 0, 0)?;
+    did(&mut engine, Input::Start { cue: cue_id(1) }, 0, 0)?;
+    if !course.arrive(0, false) {
+        course.over = Some((0, true));
+    }
+    let (mut panicked, mut skipped) = (false, None);
+    for &(dt, op, gap) in steps {
+        let to = now + dt;
+        while let Some(due) = engine.next_deadline().filter(|due| *due <= to) {
+            now = now.max(due);
+            did(&mut engine, Input::Tick, now, held)?;
+        }
+        now = to;
+        course.until(now - held);
+        if course.over.is_some() {
+            break;
+        }
+        let playing = |i: usize| cue_id(100 + i as u128);
+        match op {
+            0..=3 => {
+                did(&mut engine, Input::Start { cue: cue_id(1) }, now, held)?;
+                // Triggers on one sample move it on once.
+                if skipped.replace(now) != Some(now) {
+                    course.next(now - held);
+                }
+            }
+            4..=6 => {
+                did(&mut engine, Input::Pause { cue: cue_id(1) }, now, held)?;
+                prop_assert!(engine.next_deadline().is_none(), "runs on in a pause");
+                now += gap;
+                held += gap;
+                did(&mut engine, Input::Resume { cue: cue_id(1) }, now, held)?;
+            }
+            7 | 8 => {
+                let stopped = if op == 7 {
+                    let first = (!course.leaving.is_empty()).then(|| course.leaving.remove(0).0);
+                    if first.is_some() && course.leaving.is_empty() && course.now.is_none() {
+                        course.over = Some((now - held, false));
+                    }
+                    first.inspect(|i| course.ends.push((now - held, *i)))
+                } else if course.leaving.is_empty() {
+                    None
+                } else {
+                    let now_playing = course.now.map(|now| now.i);
+                    course.stop_arriving(now - held);
+                    now_playing
+                };
+                if let Some(i) = stopped {
+                    let stop = Input::Stop {
+                        cue: playing(i),
+                        fade_out: None,
+                    };
+                    did(&mut engine, stop, now, held)?;
+                }
+            }
+            _ => {
+                did(&mut engine, Input::PANIC, now, held)?;
+                panicked = true;
+                break;
+            }
+        }
+    }
+    // A loop goes round for ever: a while longer.
+    let end = now
+        + if loops && !panicked {
+            6 * (x + 500)
+        } else {
+            60 * (x + 3000)
+        };
+    while let Some(due) = engine.next_deadline().filter(|due| *due <= end) {
+        now = now.max(due);
+        did(&mut engine, Input::Tick, now, held)?;
+    }
+    if panicked {
+        prop_assert_eq!(starts.len(), course.starts.len(), "started after a panic");
+        prop_assert!(follows.is_empty());
+        prop_assert_eq!(
+            engine.cue_states().filter(|(_, s)| s.is_active()).count(),
+            0
+        );
+        return Ok(());
+    }
+    course.until(end - held);
+    for list in [
+        &mut starts,
+        &mut falls,
+        &mut ends,
+        &mut course.starts,
+        &mut course.falls,
+        &mut course.ends,
+    ] {
+        list.sort_unstable();
+    }
+    // A group begins to fall in name only: it does not say so.
+    course.falls.retain(|(_, i)| children[*i].0 < 5);
+    prop_assert_eq!(starts, course.starts, "starts");
+    prop_assert_eq!(falls, course.falls, "falls");
+    prop_assert_eq!(ends, course.ends, "ends");
+    let follow: Vec<u64> = (course.over.into_iter())
+        .filter(|(_, follow)| *follow)
+        .map(|(at, _)| at)
+        .collect();
+    prop_assert_eq!(follows, follow, "what follows it");
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(prop_cases(512)))]
+
+    #[test]
+    fn a_crossfading_playlist_runs_its_course(
+        children in prop::collection::vec(
+            (0u8..8, 0u64..1500, prop::bool::weighted(0.2), prop::bool::weighted(0.9)),
+            1..6,
+        ),
+        settings in (1u64..1000, any::<bool>()),
+        steps in prop::collection::vec((0u64..1500, 0u8..10, 1u64..3000), 0..12),
+    ) {
+        a_playlists_course(&children, settings, &steps)?;
+    }
 }
