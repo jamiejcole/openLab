@@ -351,7 +351,7 @@ final class WholeGlyphLabel: NSTextField {
 
 /// A cell: up to four small images around one label. The first (status) column has five images, each in
 /// a fixed slot (`statusSlots`): playhead (0), state (1), the cue's type icon (4), preview or flag (2, 3).
-/// Duration column: `progress` behind the label. Each column's cell holds only the views it can show, and
+/// Duration and Post-Wait columns: `progress` behind the label. Each column's cell holds only the views it can show, and
 /// places them itself (`layout`), with no constraints: a list that scrolls by a row makes a row's cells and
 /// lays them out within the key press, and constraints cost most of that press.
 final class CueCell: NSTableCellView {
@@ -426,7 +426,7 @@ final class CueCell: NSTableCellView {
             addSubview(label)
             addSubview(chooseButton)
             label.alignment = .center
-        case "duration":
+        case "duration", "postWait":
             addSubview(progress)
             addSubview(label)
         default: addSubview(label)
