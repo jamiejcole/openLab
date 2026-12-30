@@ -6,9 +6,9 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    DocId, ProgressItem, ServerMessage, TransportAction, WaitProgress, WireWait,
+    ClientMessage, DocId, ProgressItem, ServerMessage, TransportAction, WaitProgress, WireWait,
 };
-use openlab_core::{ContinueMode, CueKind, WorkspaceId};
+use openlab_core::{Command, ContinueMode, CueKind, CueProperty, GroupMode, WorkspaceId};
 use openlab_engine::control::DocSource;
 use openlab_engine::control::REPORT_HZ;
 use openlab_engine::control::offline::OfflineShow;
@@ -591,4 +591,247 @@ fn sequence_span_answers_the_length_of_the_cues_sequence() {
     };
     assert_eq!(span(1), Some(10.0));
     assert_eq!(span(99), None);
+}
+
+// ----- groups: progress towards the shown length (the cue list's bar) -----
+
+/// `seconds` of a steady level.
+fn tone(n: u128, seconds: u64) -> openlab_core::Cue {
+    audio(n, &wav(&dc((seconds * SEC) as usize, 0.25)), 0)
+}
+
+fn group(n: u128, mode: GroupMode, children: Vec<openlab_core::Cue>) -> openlab_core::Cue {
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
+}
+
+fn playlist(n: u128, loop_: bool, children: Vec<openlab_core::Cue>) -> openlab_core::Cue {
+    let mode = GroupMode::Playlist {
+        loop_,
+        shuffle: false,
+    };
+    group(n, mode, children)
+}
+
+/// `c`, a playlist, crossfading over `seconds`.
+fn crossfading(mut c: openlab_core::Cue, seconds: f64) -> openlab_core::Cue {
+    if let CueKind::Group { crossfade, .. } = &mut c.kind {
+        crossfade.on = true;
+        crossfade.duration = seconds;
+    }
+    c
+}
+
+fn opened(cues: Vec<openlab_core::Cue>) -> OfflineShow {
+    let mut s = show(workspace(cues));
+    s.settle_media();
+    s.take_outbound();
+    s
+}
+
+/// Cue `n`'s item in the last message of those since the last call, if it has one.
+fn last_item(s: &mut OfflineShow, n: u128) -> Option<ProgressItem> {
+    let r = reports(&s.take_outbound());
+    let (items, _) = r.last()?;
+    items.iter().find(|i| i.cue == id(n)).cloned()
+}
+
+/// Plays on for `seconds`, then cue `n`'s latest item.
+fn after(s: &mut OfflineShow, seconds: f64, n: u128) -> Option<ProgressItem> {
+    s.run((seconds * SEC as f64) as u64);
+    last_item(s, n)
+}
+
+/// The item of cue `n` shows `elapsed` of `length`, within a report's time.
+#[track_caller]
+fn counts(item: Option<ProgressItem>, elapsed: f64, length: f64) {
+    let item = item.expect("an item");
+    assert!((item.elapsed - elapsed).abs() < 0.1, "{item:?}");
+    let left = item.remaining.expect("time left, for the bar");
+    assert!((item.elapsed + left - length).abs() < 0.01, "{item:?}");
+}
+
+/// What clients are told of a shown length.
+fn shown(s: &OfflineShow, n: u128) -> Option<f64> {
+    let all = s.control().snapshot().shown_times;
+    all.iter().find(|t| t.cue == id(n)).and_then(|t| t.length)
+}
+
+fn run_state(s: &OfflineShow, n: u128) -> openlab_core::CueState {
+    s.control().engine().state(id(n))
+}
+
+fn edit(s: &mut OfflineShow, n: u128, property: CueProperty) {
+    let rid = s.request_id();
+    let command = Box::new(Command::SetCueProperty {
+        id: id(n),
+        property,
+    });
+    s.send(ClientMessage::Command {
+        id: rid,
+        command,
+        coalesce: None,
+    });
+}
+
+#[test]
+fn a_running_group_counts_with_a_bar() {
+    let mut s = opened(vec![
+        group(1, GroupMode::Timeline, vec![tone(2, 10), tone(3, 5)]),
+        crossfading(
+            playlist(10, false, vec![tone(11, 10), tone(12, 5), tone(13, 5)]),
+            3.0,
+        ),
+    ]);
+    assert_eq!((shown(&s, 1), shown(&s, 10)), (Some(10.0), Some(14.0)));
+    for (n, length) in [(1, 10.0), (10, 14.0)] {
+        start(&mut s, n);
+        counts(after(&mut s, 2.0, n), 2.0, length);
+        s.transport(TransportAction::PauseAll);
+        s.run(SEC / 10);
+        let paused = after(&mut s, 1.0, n);
+        counts(paused.clone(), 2.0, length);
+        assert_eq!(after(&mut s, 1.0, n), paused, "it stands");
+        s.transport(TransportAction::ResumeAll);
+        counts(after(&mut s, 1.0, n), 3.0, length);
+        s.transport(TransportAction::StopAll);
+        s.run(SEC / 2);
+        s.take_outbound();
+        assert_eq!(after(&mut s, 1.0, n), None);
+    }
+    // Next by hand: the length stays and the count goes on.
+    start(&mut s, 10);
+    s.run(SEC * 2);
+    s.transport(TransportAction::PlaylistNext {
+        cue: id(10),
+    });
+    counts(after(&mut s, 1.0, 10), 3.0, 14.0);
+    // An edit while it runs: the new length at once.
+    edit(&mut s, 12, CueProperty::PreWait { value: 4.0 });
+    counts(after(&mut s, 1.0, 10), 4.0, 18.0);
+    s.transport(TransportAction::StopAll);
+    s.run(SEC / 2);
+    // Loaded to a time: the point, and the rest of the length, which an edit changes too.
+    for (n, length) in [(1, 10.0), (10, 18.0)] {
+        s.take_outbound();
+        s.transport(TransportAction::Load { cue: id(n), at: 5.0 });
+        counts(after(&mut s, 1.0, n), 5.0, length);
+    }
+    edit(&mut s, 2, CueProperty::PreWait { value: 2.0 });
+    counts(after(&mut s, 1.0, 1), 5.0, 12.0);
+}
+
+#[test]
+fn past_its_length_or_without_one() {
+    let endless = |n| {
+        let mut c = tone(n, 1);
+        if let CueKind::Audio {
+            last_slice_play_count,
+            ..
+        } = &mut c.kind
+        {
+            *last_slice_play_count = openlab_core::PlayCount::Endless;
+        }
+        c
+    };
+    let mut long = tone(32, 6);
+    long.armed = false;
+    let mut s = opened(vec![
+        playlist(1, true, vec![tone(2, 1), tone(3, 1)]),
+        group(10, GroupMode::Timeline, vec![tone(11, 2), endless(12)]),
+        playlist(20, false, vec![endless(21)]),
+        group(30, GroupMode::Timeline, vec![tone(31, 2), long]),
+        group(40, GroupMode::StartFirstAndEnter, vec![tone(41, 3)]),
+        group(50, GroupMode::StartFirstAndGoToNext, vec![tone(51, 3)]),
+        group(60, GroupMode::StartRandom, vec![tone(61, 3)]),
+    ]);
+    // A loop's second pass, and a timeline with an endless child past one: no time left, so
+    // no bar, and the group still runs.
+    for (n, length) in [(1, 2.0), (10, 2.0)] {
+        assert_eq!(shown(&s, n), Some(length));
+        start(&mut s, n);
+        counts(after(&mut s, 1.0, n), 1.0, length);
+        let past = after(&mut s, 2.0, n).expect("an item");
+        assert!(past.elapsed > length && past.remaining.is_none(), "{past:?}");
+        assert_eq!(run_state(&s, n), openlab_core::CueState::Running);
+        s.transport(TransportAction::StopAll);
+        s.run(SEC / 2);
+    }
+    // Unknown (zero) and blank (none told): no time left, while their children count as usual.
+    for (n, child, length) in [
+        (20, 21, Some(0.0)),
+        (40, 41, None),
+        (50, 51, None),
+        (60, 61, None),
+    ] {
+        assert_eq!(shown(&s, n), length, "{n}");
+        s.take_outbound();
+        start(&mut s, n);
+        s.run(SEC / 2);
+        let r = reports(&s.take_outbound());
+        let items = &r.last().expect("progress").0;
+        let of = |n| items.iter().find(|i| i.cue == id(n)).expect("an item");
+        assert_eq!(of(n).remaining, None, "{n}");
+        assert!(of(child).elapsed > 0.3, "{child}");
+        s.transport(TransportAction::StopAll);
+        s.run(SEC / 2);
+    }
+    // Report only: a timeline shown as long as its disarmed child is over when what plays is.
+    assert_eq!(shown(&s, 30), Some(6.0));
+    s.take_outbound();
+    start(&mut s, 30);
+    counts(after(&mut s, 1.0, 30), 1.0, 6.0);
+    s.run(SEC * 3 / 2);
+    assert_eq!(run_state(&s, 30), openlab_core::CueState::Idle);
+}
+
+/// What the app draws a playlist child's Post-Wait from: the shown post-wait, the child's own
+/// progress item and its falling mark.
+#[test]
+fn the_time_to_the_join_counts() {
+    let mut b = tone(12, 5);
+    b.pre_wait = 1.0;
+    let mut s = opened(vec![crossfading(
+        playlist(10, false, vec![tone(11, 10), b, tone(13, 5)]),
+        3.0,
+    )]);
+    let post = |s: &OfflineShow, n: u128| {
+        let all = s.control().snapshot().shown_times;
+        all.iter().find(|t| t.cue == id(n)).and_then(|t| t.post_wait)
+    };
+    assert_eq!(
+        (post(&s, 11), post(&s, 12), post(&s, 13)),
+        (Some(7.0), Some(2.0), Some(0.0))
+    );
+    start(&mut s, 10);
+    let a = after(&mut s, 2.0, 11).expect("A's item");
+    assert!((a.elapsed - 2.0).abs() < 0.1, "{a:?}");
+    s.transport(TransportAction::PauseAll);
+    s.run(SEC / 10);
+    let held = after(&mut s, 1.0, 11);
+    assert_eq!(after(&mut s, 1.0, 11), held);
+    s.transport(TransportAction::ResumeAll);
+    // To the join, 7 s into A: A is marked as falling there, and B (in its pre-wait) has no
+    // item yet; its count starts with its action.
+    s.run(SEC * 9 / 2);
+    assert!(!s.control().engine().is_crossfading_out(id(11)));
+    s.take_outbound();
+    s.run(SEC);
+    assert!(s.control().engine().is_crossfading_out(id(11)));
+    assert_eq!(last_item(&mut s, 12), None);
+    let b = after(&mut s, 1.0, 12).expect("B's item");
+    assert!(b.elapsed < 1.0, "{b:?}");
+    // Next by hand: the old child is marked as falling, the new one's count starts.
+    s.transport(TransportAction::PlaylistNext {
+        cue: id(10),
+    });
+    let c = after(&mut s, 0.5, 13).expect("C's item");
+    assert!((c.elapsed - 0.5).abs() < 0.1, "{c:?}");
+    assert!(s.control().engine().is_crossfading_out(id(12)));
 }

@@ -127,6 +127,16 @@ impl CueEngine {
         changed
     }
 
+    /// What a group `elapsed` into its action has left of its shown length, for its bar; `None`
+    /// inside: past it, or blank, empty or unknown. `None`: `cue` is no group. Report only: the
+    /// group's end goes by what plays.
+    pub fn shown_left(&self, cue: CueId, elapsed: SampleTime) -> Option<Option<SampleTime>> {
+        self.shown.groups.get(&cue).map(|g| match g.length {
+            Length::Known(length) => Some(length.saturating_sub(elapsed)).filter(|left| *left > 0),
+            Length::Blank | Length::Unknown => None,
+        })
+    }
+
     /// The shown lengths as last handed out, in id order.
     pub fn shown_times(&self) -> Vec<CueShownTimes> {
         self.shown.told.values().cloned().collect()

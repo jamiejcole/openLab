@@ -25,7 +25,7 @@ pub struct TimerProgress {
     pub cue: CueId,
     pub timer: Timer,
     pub elapsed: SampleTime,
-    /// `None` when the end is not known (a group still running its children).
+    /// `None` when the end is not known; for a group, past its shown length or without one.
     pub remaining: Option<SampleTime>,
 }
 
@@ -35,7 +35,8 @@ impl CueEngine {
     /// time or by static problems) skips its action, so only its pre-wait and post-wait show:
     /// they keep their schedule. A cue left paused by a lost device shows the timer that was counting
     /// (an audio cue's action too: its voice is gone) frozen where the loss stopped it. Loaded and idle cues
-    /// have none. Allocates nothing itself.
+    /// have none. A group's action has left what its shown length has ([`Self::shown_left`]), not
+    /// what its run has. Allocates nothing itself.
     pub fn timers(&self, at: SampleTime) -> impl Iterator<Item = TimerProgress> + '_ {
         // One row per cue: an audition's while nothing of the cue plays in the show.
         let auditions = self.awake().into_iter().flat_map(|a| a.slots.iter());
@@ -61,6 +62,12 @@ impl CueEngine {
                 }
                 Slot::Loaded(_) | Slot::Broken(_) => [None; 3],
             };
+            let action = action.map(|mut timer| {
+                if let Some(left) = self.shown_left(timer.cue, timer.elapsed) {
+                    timer.remaining = left;
+                }
+                timer
+            });
             pre.into_iter().chain(action).chain(post)
         })
     }

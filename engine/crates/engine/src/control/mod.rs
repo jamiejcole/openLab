@@ -140,9 +140,9 @@ use transport::Scope;
 use voice_ids::VoiceIds;
 use voices::Voices;
 
-/// Where a loaded cue stands: the cue, seconds into its action, and the point of its media
-/// file (seconds) for a voice or picture.
-type LoadedPoint = (CueId, f64, Option<f64>);
+/// Where a loaded cue stands: the cue, seconds into its action, the point of its media file
+/// (seconds) for a voice or picture, and the seconds a group has left of its shown length.
+type LoadedPoint = (CueId, f64, Option<f64>, Option<f64>);
 use watch::{MediaWatch, WatchBatch};
 use watch_share::WatchShare;
 
