@@ -155,7 +155,8 @@ impl CueEngine {
                 };
                 run.action_offset = from;
                 run.length = None;
-                run.phase = Phase::Action { start, end: None };
+                let end = run.end_after_a_move();
+                run.phase = Phase::Action { start, end };
                 regive_levels(cue, run, at, None, cx);
                 // A pending devamp goes to the moved voice (a paused one gets it on its resume,
                 // as any paused voice does).
@@ -173,8 +174,9 @@ impl CueEngine {
             }
             // A disarmed or skipped run plays no voice; a post-waiting one has finished its
             // sound.
-            _ => cx.warn(EngineWarning::LoadIgnored { cue }),
+            _ => return cx.warn(EngineWarning::LoadIgnored { cue }),
         }
+        self.end_moved(cue, now);
     }
 
     /// The patch of `cue`'s run `run_id` now plays on another device (`Input::DeviceMoved`):
@@ -257,7 +259,8 @@ impl CueEngine {
                 };
                 if replan {
                     run.length = None;
-                    run.phase = Phase::Action { start, end: None };
+                    let end = run.end_after_a_move();
+                    run.phase = Phase::Action { start, end };
                 }
                 run.position(paused)
             }
@@ -269,7 +272,8 @@ impl CueEngine {
                     first: at,
                 };
                 run.length = None;
-                run.phase = Phase::Action { start, end: None };
+                let end = run.end_after_a_move();
+                run.phase = Phase::Action { start, end };
                 position
             }
         };
@@ -284,6 +288,9 @@ impl CueEngine {
         // answered one keeps its leave deadline, and the binary gives the moved voice that
         // leave from the old voice's, so nothing is sent again.
         regive_levels(cue, run, at, None, cx);
+        if matches!(run.phase, Phase::Action { end: None, .. }) {
+            self.end_moved(cue, now);
+        }
     }
 
     /// The voice of `cue`'s preview is replaced in step, from where it is (a paused one stays

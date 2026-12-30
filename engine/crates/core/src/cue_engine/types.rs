@@ -1044,6 +1044,13 @@ pub enum Action {
         tailing: bool,
         at: SampleTime,
     },
+    /// The cue began to fall in its playlist's crossfade, or comes back as its end has moved away
+    /// (`CueEngine::is_crossfading_out`). Not told as the cue ends: its state is.
+    CrossfadeChanged {
+        cue: CueId,
+        out: bool,
+        at: SampleTime,
+    },
     /// The list's standing-by cue (CL-06) changed, or a GO was made that left it; `None` = past
     /// the end or an empty list. `rev` counts these, over all lists of the workspace.
     PlayheadChanged {

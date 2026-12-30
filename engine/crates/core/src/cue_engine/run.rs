@@ -235,6 +235,8 @@ pub(super) struct Run {
     pub duck: DuckLevel,
     /// A Network cue sending over its duration, from its action start (`send.rs`).
     pub net: Option<Box<super::send::NetRun>>,
+    /// A child of a playlist that crossfades, from its action start (`crossfade.rs`).
+    pub blend: Option<Box<super::crossfade::Blend>>,
 }
 
 /// A voice's duck stage as the mixer plays it: a ramp even in dB from `from` on `start` to `to`
@@ -412,6 +414,9 @@ pub(super) struct GroupRun {
     pub aim: Option<Box<Aim>>,
     /// The sample of the last "play next/previous" second trigger: at most one per sample.
     pub skipped: Option<SampleTime>,
+    /// The operator stopped the child a crossfade had arrived at, or went back before the first: the
+    /// playlist plays no other, and stops rather than completes once those that fall are over.
+    pub cut_short: bool,
     /// A playlist whose current child broke while playing (QLab check Q2): it starts no further
     /// child and its action ends on that child's nominal end (the run's `Phase::Action` end).
     pub halt: Option<Halt>,
@@ -482,6 +487,7 @@ impl Run {
             duration: None,
             duck: DuckLevel::NONE,
             net: None,
+            blend: None,
         }
     }
 
@@ -538,7 +544,13 @@ impl Run {
             Phase::Done => None,
         };
         let devamp = self.devamp.and_then(|d| d.at);
-        [phase, self.post_wait, devamp, self.send_due()]
+        let blend = match (&self.blend, self.phase) {
+            (Some(blend), Phase::Action { start, end }) if !self.is_group_stopping() => {
+                blend.next_deadline(start, end)
+            }
+            _ => None,
+        };
+        [phase, self.post_wait, devamp, self.send_due(), blend]
             .into_iter()
             .flatten()
             .min()
@@ -595,8 +607,8 @@ impl Run {
         Some(at.saturating_add(length.saturating_sub(from)).max(start))
     }
 
-    /// Moves every pending deadline `by` samples later (resume after a pause).
-    pub fn shift(&mut self, by: SampleTime) {
+    /// Moves every pending deadline `by` samples later (resume on `at` after a pause).
+    pub fn shift(&mut self, by: SampleTime, at: SampleTime) {
         let later = |t: SampleTime| t.saturating_add(by);
         self.phase = match self.phase {
             Phase::PreWait { until } => Phase::PreWait {
@@ -612,6 +624,9 @@ impl Run {
         self.stop_end = self.stop_end.map(later);
         if let Some(d) = self.devamp.as_mut() {
             d.at = d.at.map(later);
+        }
+        if let Some(blend) = self.blend.as_mut() {
+            blend.shift(by, at);
         }
     }
 }

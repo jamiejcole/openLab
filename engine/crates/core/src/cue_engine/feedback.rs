@@ -77,6 +77,7 @@ impl CueEngine {
             if (run.follow && chains) || start_next || runless {
                 run.voice = Voice::None;
                 run.length = None;
+                run.drop_blend();
                 run.phase = Phase::Action {
                     start,
                     end: Some(paused.max(start)),
@@ -92,6 +93,8 @@ impl CueEngine {
                 return self.report(cue, before, cx.now, cx);
             }
         }
+        let gone_on = run.has_left();
+        let silent = run.falls_until();
         run.phase = Phase::Done;
         run.voice = Voice::None;
         let follow = run.follow;
@@ -103,7 +106,11 @@ impl CueEngine {
         // Read before the run is let go.
         let ahead = (devamp.is_none() && at > cx.now).then(|| run.rate(at));
         if rings {
-            self.leave_tail(cue, run_id, at, committed);
+            let tail = self.leave_tail(cue, run_id, at, committed);
+            // Its effects sound on under its fall, and are cut where that is over.
+            if let Some(end) = silent {
+                tail.ends = tail.ends.min(end.max(at));
+            }
         }
         if let Some(rate) = ahead {
             self.ended_ahead.insert(cue, (at, rate));
@@ -118,7 +125,9 @@ impl CueEngine {
             (Some(_), None) => cx.warn(EngineWarning::DevampIgnored { cue }),
             _ => {}
         }
-        self.child_action_done(cue, seq, started_in, at, cx);
+        if !gone_on {
+            self.child_action_done(cue, seq, started_in, at, cx);
+        }
     }
 
     /// The binary knows how long the run's action is: its end becomes a deadline. Ignored for a
@@ -132,7 +141,8 @@ impl CueEngine {
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
-        if run.run != run_id || run.is_broken() || run.stop_end.is_some() {
+        if run.run != run_id || run.is_broken() || run.stop_end.is_some() || run.ends_by_its_fall()
+        {
             return;
         }
         let (Phase::Action { start, .. }, Voice::Started { .. }) = (run.phase, run.voice) else {
@@ -144,6 +154,7 @@ impl CueEngine {
             start,
             end: run.planned_end(),
         };
+        self.end_moved(cue, self.last_now);
     }
 
     /// The binary no longer knows how long the run's action is (`Input::ActionLengthUnknown`):
@@ -153,7 +164,8 @@ impl CueEngine {
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
-        if run.run != run_id || run.is_broken() || run.stop_end.is_some() {
+        if run.run != run_id || run.is_broken() || run.stop_end.is_some() || run.ends_by_its_fall()
+        {
             return;
         }
         let (Phase::Action { start, .. }, Voice::Started { .. }) = (run.phase, run.voice) else {
@@ -161,6 +173,7 @@ impl CueEngine {
         };
         run.length = None;
         run.phase = Phase::Action { start, end: None };
+        self.end_moved(cue, self.last_now);
     }
 
     /// The run's voice or stream failed; `unplayed`: before it produced any audio, so the cue
@@ -275,6 +288,8 @@ impl CueEngine {
                 run.broken = Some(reason);
                 run.unplayed = unplayed;
                 run.voice = Voice::None;
+                let left = run.has_left();
+                run.drop_blend();
                 // Skipped before it played: it follows as of now (as a cue skipped for static
                 // problems does at its action start); one that broke while playing never does.
                 let follow = run.follow && unplayed;
@@ -286,8 +301,9 @@ impl CueEngine {
                 // then (QLab 5.5.3) and its playlist hears of the failure on the resume: a
                 // running one halts there, as for a child that broke while playing. A stop or
                 // panic cancels it.
-                let playlist =
-                    run.paused_at.is_some() && in_playlist(self, cx.ws, cue, run.started_in);
+                let playlist = !left
+                    && run.paused_at.is_some()
+                    && in_playlist(self, cx.ws, cue, run.started_in);
                 if let (Some(paused), Phase::Action { start, .. }) = (run.paused_at, run.phase)
                     && (follow || playlist)
                 {
@@ -320,8 +336,11 @@ impl CueEngine {
                 if let Some(end) = halt {
                     self.halt_playlist(cue, seq, started_in, end, cx);
                 }
-                // A playlist moves on past a child that broke (unless it halted).
-                self.child_action_done(cue, seq, started_in, cx.now, cx);
+                // A playlist moves on past a child that broke (unless it halted, or has gone on
+                // already).
+                if !left {
+                    self.child_action_done(cue, seq, started_in, cx.now, cx);
+                }
             }
             Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => {
                 self.slots.insert(cue, Slot::Broken(reason));
@@ -420,7 +439,7 @@ impl CueEngine {
 /// which the run's end carries on (`follow_through`).
 fn in_runless_playlist(engine: &CueEngine, cue: CueId, ws: &Workspace) -> bool {
     let started_in = match engine.slots.get(&cue) {
-        Some(Slot::Active(run)) => run.started_in,
+        Some(Slot::Active(run)) if !run.has_left() => run.started_in,
         _ => None,
     };
     engine.parent_of(ws, cue).is_some_and(|parent| {

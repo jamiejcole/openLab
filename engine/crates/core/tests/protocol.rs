@@ -5095,6 +5095,21 @@ fn engine_actions_map_to_runtime_changes() {
             tailing: true,
         })
     );
+    // So does whether it falls in a crossfade, which is the engine's to say: it does not.
+    assert_eq!(
+        map(Action::CrossfadeChanged {
+            cue: c,
+            out: false,
+            at: 0
+        }),
+        Some(RuntimeChange::CueState {
+            crossfade: None,
+            cue: c,
+            state: engine.state(c).into(),
+            reason: None,
+            tailing: false,
+        })
+    );
     assert_eq!(
         map(Action::GoProtection { active: true }),
         Some(RuntimeChange::GoProtection { active: true })

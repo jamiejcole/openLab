@@ -920,6 +920,7 @@ impl CueEngine {
                 | Action::PreviewChanged { .. }
                 | Action::PreviewFading { .. }
                 | Action::TailChanged { .. }
+                | Action::CrossfadeChanged { .. }
                 | Action::Went { .. }
                 | Action::Warning(_) => out.push(action),
                 Action::PlayheadChanged { .. }

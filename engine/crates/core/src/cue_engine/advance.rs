@@ -70,6 +70,12 @@ impl CueEngine {
             }
             return;
         }
+        if self.blend_step(cue, at, cx) {
+            return;
+        }
+        let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
+            return;
+        };
         if let Phase::PreWait { until } = run.phase {
             if until <= at {
                 self.begin_action(cue, at, cx);
@@ -90,7 +96,21 @@ impl CueEngine {
             if run.group.is_some() {
                 return self.resolve_group(cue, Exit::Completed, at, cx);
             }
-            let rings = run.may_ring().then_some((run.run, run.committed));
+            let left = run.has_left();
+            // Silent by now, its effects with it: what more its voice would play is cut.
+            let falls = run.is_falling();
+            let cut = left && run.blend.as_ref().is_some_and(|b| b.cut);
+            if falls && run.has_voice() && (cut || run.may_ring()) {
+                let at = run.commit(at.max(cx.now));
+                cx.out.push(Action::StopVoice {
+                    cue,
+                    run: run.run,
+                    at,
+                    fade: None,
+                    ring: false,
+                });
+            }
+            let rings = (run.may_ring() && !falls).then_some((run.run, run.committed));
             run.phase = Phase::Done;
             run.net = None;
             // The voice leaves its loop here at the latest, whether the devamp sent to it has
@@ -123,10 +143,10 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
-            if played {
+            if played && !cut {
                 self.slots.outlast(cue, ended);
             }
-            if played && devamp.is_none() && at > cx.now {
+            if played && !cut && devamp.is_none() && at > cx.now {
                 self.ended_ahead.insert(cue, (at, rate));
             }
             if follow {
@@ -147,7 +167,9 @@ impl CueEngine {
             if let Some(rest) = halt {
                 self.halt_playlist(cue, seq, started_in, rest.map(|r| at.saturating_add(r)), cx);
             }
-            self.child_action_done(cue, seq, started_in, at, cx);
+            if !left {
+                self.child_action_done(cue, seq, started_in, at, cx);
+            }
         }
     }
 
@@ -354,6 +376,9 @@ impl CueEngine {
         // A cue skipped for static problems follows as a disarmed one does (QLab 5: GO on a
         // broken auto-follow cue starts the next cue); one that broke at run time does not.
         run.follow = !failed && continue_mode == ContinueMode::AutoFollow;
+        if !skipped {
+            self.begin_blend(model, cx);
+        }
         self.start_live(model, cx);
         self.settle(cue, at, cx);
         self.report(cue, before, at, cx);
@@ -415,7 +440,9 @@ impl CueEngine {
             let failed = run.group.as_ref().is_some_and(|g| g.failed);
             let started_in = run.started_in;
             let is_group = run.group.is_some();
-            let exit = if (run.broken.is_some() && !run.unplayed) || failed {
+            // Nor does it count that one has failed that the playlist had left already.
+            let left = run.has_left();
+            let exit = if !left && ((run.broken.is_some() && !run.unplayed) || failed) {
                 Exit::Broken
             } else {
                 Exit::Completed

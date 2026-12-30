@@ -954,6 +954,11 @@ pub struct AudioTrackFormat {
     pub sample_rate: u32,
 }
 
+/// The side of its playlist's crossfade `cue` is marked with.
+fn out_of(engine: &CueEngine, cue: CueId) -> Option<WireCrossfade> {
+    (engine.is_crossfading_out(cue)).then_some(WireCrossfade::Out)
+}
+
 impl RuntimeChange {
     /// The change an engine action stands for, or `None` for actions that are for the mixer
     /// (voices, ramps) or the model (`SetArmed`). Call it after `handle` with the engine that
@@ -978,7 +983,7 @@ impl RuntimeChange {
                     state: state.into(),
                     reason: engine.state_reason(*cue, state).map(Into::into),
                     tailing: engine.is_tailing(*cue),
-                    crossfade: None,
+                    crossfade: out_of(engine, *cue),
                 }
             }
             // Sent with the state the cue has, which has not changed.
@@ -989,7 +994,17 @@ impl RuntimeChange {
                     state: state.into(),
                     reason: engine.state_reason(*cue, state).map(Into::into),
                     tailing: *tailing,
-                    crossfade: None,
+                    crossfade: out_of(engine, *cue),
+                }
+            }
+            Action::CrossfadeChanged { cue, .. } => {
+                let state = engine.shown_state(*cue);
+                Self::CueState {
+                    cue: *cue,
+                    state: state.into(),
+                    reason: engine.state_reason(*cue, state).map(Into::into),
+                    tailing: engine.is_tailing(*cue),
+                    crossfade: out_of(engine, *cue),
                 }
             }
             Action::PlayheadChanged { list, cue, rev } => Self::Playhead {

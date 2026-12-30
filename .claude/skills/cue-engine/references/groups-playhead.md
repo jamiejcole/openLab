@@ -22,6 +22,7 @@ A Group is a cue like any other (pre-wait, post-wait, continue, operations, seco
 | `StartRandom` | one random child | apply: the chosen child's continue starts the child after it | after the group's chain |
 
 ### Playlist
+- These are the rules with the crossfade off; what one changes is in `crossfade.md`.
 - Each next child starts on the sample the previous child's action completes (its pre-wait then counts).
 - `StartFailed` child: skipped, the playlist moves on at once. A child that breaks while playing (`ActionFailed`, not `device_lost`) halts the playlist (below). `device_lost`, or a failure while stopped or panicked, leaves as a stopped child: no further child starts.
 - A child broken when reached is skipped: static problems keep their timing (the next child starts when that has run); broken at run time and not reset: passed over at once.
