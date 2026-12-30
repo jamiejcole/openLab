@@ -17,11 +17,12 @@ use super::{
 use crate::cart::{CartGrid, CartPosition, DEFAULT_CART_SIZE, MAX_CART_SIZE, MIN_CART_SIZE};
 use crate::collab::is_invisible;
 use crate::cue::{
-    ContinueMode, Crosspoint, Cue, CueColor, CueKind, CueLevels, CueOutput, DevampMode, DuckOthers,
-    FadeAndStopOthers, FadeCrosspoint, FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode,
-    Hotkey, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_DB, MAX_DEVICE_OUTPUTS, MAX_SLICE_MARKERS, MAX_TIME,
-    MediaRef, Modifiers, OscArg, OthersScope, PatchFadeLevels, PlayCount, SILENCE_DB,
-    SecondTrigger, SliceMarker, TargetType, Triggers, WallClockTrigger, Weekday, Weekdays,
+    ContinueMode, CrossfadeSide, Crosspoint, Cue, CueColor, CueKind, CueLevels, CueOutput,
+    DevampMode, DuckOthers, FadeAndStopOthers, FadeCrosspoint, FadeCurve, FadeLevels, FadeMode,
+    FadeSpec, GroupMode, Hotkey, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_DB, MAX_DEVICE_OUTPUTS,
+    MAX_SLICE_MARKERS, MAX_TIME, MediaRef, Modifiers, OscArg, OthersScope, PatchFadeLevels,
+    PlayCount, PlaylistCrossfade, SILENCE_DB, SecondTrigger, SliceMarker, TargetType, Triggers,
+    WallClockTrigger, Weekday, Weekdays,
 };
 use crate::fade_curve::{
     AudioDomain, CurvePoint, CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, FadeCueCurve,
@@ -1289,19 +1290,14 @@ impl Converter<'_, '_> {
                     },
                     _ => GroupMode::Timeline,
                 };
-                if matches!(mode, GroupMode::Playlist { .. })
-                    && ar.boolean(f.get("playlistCrossfade"))?.unwrap_or(false)
-                {
-                    self.note(
-                        Some(common),
-                        QlabNoteKind::Crossfade,
-                        "Its playlist crossfade was not kept.",
-                    );
-                }
+                let crossfade = match mode {
+                    GroupMode::Playlist { .. } => self.crossfade(f, common)?,
+                    _ => PlaylistCrossfade::default(),
+                };
                 let children = self.cues(ar.array(f.get("cues"))?, depth + 1)?;
                 CueKind::Group {
                     mode,
-                    crossfade: Box::default(),
+                    crossfade: Box::new(crossfade),
                     children,
                 }
             }
@@ -1995,6 +1991,128 @@ impl Converter<'_, '_> {
             rising,
             falling,
         })
+    }
+
+    /// A playlist's crossfade: the switch, the time, and one fade object each for the fall and
+    /// the rise. What cannot be read or held is the default, with a note.
+    fn crossfade(
+        &mut self,
+        f: &Fields<'_>,
+        common: &Common,
+    ) -> Result<PlaylistCrossfade, QlabError> {
+        let ar = self.ar;
+        let mut crossfade = PlaylistCrossfade {
+            on: ar.boolean(f.get("playlistCrossfade"))?.unwrap_or(false),
+            ..PlaylistCrossfade::default()
+        };
+        if let Some(value) = f.get("playlistCrossfadeDuration") {
+            match ar.number(Some(value))?.filter(|t| t.is_finite()) {
+                Some(time) => {
+                    crossfade.duration = round_time(time).clamp(0.0, MAX_TIME);
+                    if !(0.0..=MAX_TIME).contains(&time) {
+                        let held = crossfade.duration;
+                        let detail =
+                            format!("Its crossfade time was out of range, so it is {held} s.");
+                        self.note(Some(common), QlabNoteKind::Crossfade, detail);
+                    }
+                }
+                None => self.note(
+                    Some(common),
+                    QlabNoteKind::Crossfade,
+                    "Its crossfade time could not be read, so it is 3 s.",
+                ),
+            }
+        }
+        crossfade.fade_out =
+            self.crossfade_side(f, common, "playlistOutFade", "downShape", "fall")?;
+        crossfade.fade_in = self.crossfade_side(f, common, "playlistInFade", "upShape", "rise")?;
+        Ok(crossfade)
+    }
+
+    /// One side of a crossfade from the shape `shape_key` of the fade object `key`. Its first and
+    /// last points are where in the time it begins and ends; openLab's points are parts of the
+    /// stretch between them.
+    fn crossfade_side(
+        &mut self,
+        f: &Fields<'_>,
+        common: &Common,
+        key: &str,
+        shape_key: &str,
+        word: &str,
+    ) -> Result<CrossfadeSide, QlabError> {
+        let ar = self.ar;
+        let Some(value) = f.get(key) else {
+            return Ok(CrossfadeSide::default());
+        };
+        let read = || -> Result<Option<Option<RawShape>>, QlabError> {
+            if matches!(ar.resolve(value)?, Value::Null) {
+                return Ok(Some(None));
+            }
+            let Some(fade) = ar.fields(value)? else {
+                return Ok(None);
+            };
+            let Some(shapes) = ar.fields(fade.get("shapes").unwrap_or(Value::Null))? else {
+                return Ok(None);
+            };
+            raw_shape(ar, &shapes, shape_key)
+        };
+        let raw = match read() {
+            Ok(Some(None)) => return Ok(CrossfadeSide::default()),
+            Ok(Some(Some(raw))) => Some(raw),
+            Ok(None) | Err(QlabError::Damaged(_)) => None,
+            Err(e) => return Err(e),
+        };
+        let mut side = CrossfadeSide::default();
+        let held = raw.and_then(|mut raw| {
+            // The ends: none listed, the whole time; one alone is no curve.
+            if !raw.points.is_empty() {
+                if raw.points.len() < 2 {
+                    return None;
+                }
+                let (start, _) = raw.points.remove(0);
+                let (end, _) = raw.points.pop()?;
+                if 0.0 <= start && start < end && end <= 1.0 {
+                    (side.start, side.end) = (start, end);
+                } else {
+                    return Some((raw, true));
+                }
+            }
+            Some((raw, false))
+        });
+        let shape = held.and_then(|(raw, ends_bad)| {
+            let span = side.end - side.start;
+            let shape = CurveShape {
+                kind: raw.kind,
+                parameter: raw.parameter,
+                points: (raw.points.iter())
+                    .map(|&(t, v)| CurvePoint {
+                        t: (t - side.start) / span,
+                        v,
+                    })
+                    .collect(),
+            };
+            if ends_bad {
+                let detail = format!(
+                    "Its crossfade's {word} begins and ends the wrong way round, so it takes the \
+                     whole time."
+                );
+                self.note(Some(common), QlabNoteKind::Crossfade, detail);
+            }
+            shape.is_valid().then_some(shape)
+        });
+        match shape {
+            Some(shape) => {
+                ar.keep(shape.points.len() * std::mem::size_of::<CurvePoint>())?;
+                side.shape = shape;
+            }
+            None => {
+                let detail = format!(
+                    "Its crossfade's {word} curve could not be read, so it is the S-curve."
+                );
+                self.note(Some(common), QlabNoteKind::Crossfade, detail);
+            }
+        }
+        Ok(side)
     }
 
     fn network(&mut self, f: &Fields<'_>, common: &Common) -> Result<Option<CueKind>, QlabError> {
@@ -2717,18 +2835,24 @@ fn key_action(name: &str) -> String {
     words.to_owned()
 }
 
-/// One of a Fade's shapes (`upShape` or `downShape` in `shapes`): type 0 custom, 1 S-curve,
+/// A shape as the file holds it: its points with the two ends.
+struct RawShape {
+    kind: CurveType,
+    parameter: f64,
+    points: Vec<(f64, f64)>,
+}
+
+/// The shape `key` (`upShape` or `downShape`) in `shapes`: type 0 custom, 1 S-curve,
 /// 2 parametric, 3 linear; `curveParameter`; and `shapeEntries`, points `t` (the time) and `v`
-/// (the height in the graph), both 0 to 1, whose first and last are the fixed ends openLab does
-/// not store. `None` for a shape openLab cannot hold: another type, a parameter or point out of
-/// range, points out of order or too many.
-fn shape(
+/// (the height in the graph), both 0 to 1, whose first and last are its ends. `Some(None)`:
+/// there is none. `None`: another type, too many points or one that cannot be read.
+fn raw_shape(
     ar: &Archive<'_>,
     shapes: &Fields<'_>,
     key: &str,
-) -> Result<Option<CurveShape>, QlabError> {
+) -> Result<Option<Option<RawShape>>, QlabError> {
     let Some(s) = ar.fields(shapes.get(key).unwrap_or(Value::Null))? else {
-        return Ok(Some(CurveShape::default()));
+        return Ok(Some(None));
     };
     let kind = match num(ar, &s, "type")? {
         None | Some(1) => CurveType::SCurve,
@@ -2752,15 +2876,36 @@ fn shape(
         let (Some(t), Some(v)) = (ar.number(e.get("t"))?, ar.number(e.get("v"))?) else {
             return Ok(None);
         };
-        if t == 0.0 || t == 1.0 {
-            continue;
-        }
-        points.push(CurvePoint { t, v });
+        points.push((t, v));
     }
-    let shape = CurveShape {
+    Ok(Some(Some(RawShape {
         kind,
         parameter,
         points,
+    })))
+}
+
+/// One of a Fade's shapes, without the ends, which are fixed and openLab does not store. `None`
+/// for a shape openLab cannot hold: another type, a parameter or point out of range, points out
+/// of order or too many.
+fn shape(
+    ar: &Archive<'_>,
+    shapes: &Fields<'_>,
+    key: &str,
+) -> Result<Option<CurveShape>, QlabError> {
+    let Some(raw) = raw_shape(ar, shapes, key)? else {
+        return Ok(None);
+    };
+    let Some(raw) = raw else {
+        return Ok(Some(CurveShape::default()));
+    };
+    let shape = CurveShape {
+        kind: raw.kind,
+        parameter: raw.parameter,
+        points: (raw.points.into_iter())
+            .filter(|&(t, _)| t != 0.0 && t != 1.0)
+            .map(|(t, v)| CurvePoint { t, v })
+            .collect(),
     };
     Ok(shape.is_valid().then_some(shape))
 }
