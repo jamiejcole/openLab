@@ -847,6 +847,14 @@ final class GroupLengthFlowTests: XCTestCase {
         return id
     }
 
+    /// Moves the device time on until `condition` holds: for what the engine says only as it runs on.
+    private func advanceUntil(_ what: String, line: UInt = #line, _ condition: () -> Bool) async {
+        await assertEventually(what, line: line) {
+            try? await self.rig.advance(0.1)
+            return condition()
+        }
+    }
+
     private func transport(_ action: TransportAction, line: UInt = #line) async {
         guard case .success = await store.transport(action) else { return XCTFail("\(action)", line: line) }
     }
@@ -897,48 +905,57 @@ final class GroupLengthFlowTests: XCTestCase {
         // An inner group counts its own length, in the group above too.
         try await send(.reparentCue(playlist, list: list, parent: timeline, index: 0))
         await shows([timeline: "00:16.00", playlist: "00:16.00"], "duration", "a group inside")
-        // A Mic with no duration has no known end: a playlist with one reads zero, a timeline ignores it.
-        _ = try await add(.mic, 92, to: playlist, at: 0)
+        // A random group has no length: a playlist holding one reads zero, a timeline ignores it.
+        try await send(.reparentCue(random, list: list, parent: playlist, index: 0))
         await shows([playlist: "00:00.00", timeline: "00:10.00"], "duration", "an unknown child")
-        try await send(.removeCue(Self.id(92)))
+        XCTAssertEqual(text(random), "")
         try await send(.reparentCue(startFirst, list: list, parent: three, index: 3))
         await shows([three: "00:00.00", startFirst: ""], "duration", "a start first group inside a playlist")
+        // A timeline counts one pass of an endless loop.
+        try await set(Self.id(31), .kindFields(["last_slice_play_count": .int(0)]))
+        await shows([timeline: "00:10.00"], "duration", "an endless loop")
     }
 
     /// Flow `the_length_follows_edits_undo_and_late_files`.
     func testTheLengthFollowsEditsUndoAndLateFiles() async throws {
-        try await send(.reparentCue(three, list: list, parent: timeline, index: 0))
+        // The group above: the empty timeline, so it reads what the group inside it does.
+        try await send(.reparentCue(three, list: list, parent: empty, index: 0))
         expandAll()
+        let outer = empty
         func step(_ what: String, _ length: String, line: UInt = #line, _ edit: () async throws -> Void) async throws {
-            let before = [three: text(three) ?? "", timeline: text(timeline) ?? ""]
+            let before = [three: text(three) ?? "", outer: text(outer) ?? ""]
             try await edit()
-            await shows([three: length, timeline: length], "duration", what, line: line)
+            await shows([three: length, outer: length], "duration", what, line: line)
             _ = await store.undo()
             await shows(before, "duration", "\(what): undo", line: line)
             _ = await store.redo()
-            await shows([three: length, timeline: length], "duration", "\(what): redo", line: line)
+            await shows([three: length, outer: length], "duration", "\(what): redo", line: line)
         }
-        await shows([three: "00:20.00", timeline: "00:20.00"])
+        await shows([three: "00:20.00", outer: "00:20.00"])
         try await step("a pre-wait", "00:22.00") { try await self.set(self.b, .preWait(2)) }
         try await step("a trim", "00:19.00") { try await self.set(self.a, .kindFields(["start_time": .double(3)])) }
         try await step("a rate", "00:15.50") { try await self.set(self.a, .kindFields(["rate": .double(2)])) }
         try await step("a crossfade", "00:09.50") { try await self.crossfade(self.three) }
         try await step("the crossfade time", "00:11.50") { try await self.crossfade(self.three, seconds: 2) }
-        try await step("the mode", "00:05.00") { try await self.set(self.three, .groupMode(type: "timeline", loop: false, shuffle: false)) }
-        // Moved out of both, C is gone from each at once.
-        try await send(.reparentCue(c, list: list, parent: nil, index: 0))
-        await shows([three: "00:05.00", timeline: "00:05.00"], "duration", "a child moved out of a timeline")
+        try await step("the mode", "00:07.00") {
+            try await self.set(self.three, .groupMode(type: "timeline", loop: false, shuffle: false))
+        }
+        // Moved out of both, B is gone from each at once.
+        try await send(.reparentCue(b, list: list, parent: nil, index: 0))
+        await shows([three: "00:05.00", outer: "00:05.00"], "duration", "a child moved out")
 
         // A file that goes missing takes its length with it, and gives it back when it returns.
         try await set(three, .groupMode(type: "playlist", loop: false, shuffle: false))
         try await crossfade(three, on: false)
-        await shows([three: "00:10.50"])
-        let file = folder.appendingPathComponent("media/b.wav")
-        try FileManager.default.removeItem(at: file)
-        try await set(b, .kindFields(["start_time": .double(0.25)]))  // has the engine look again
-        await shows([three: "00:05.50"], "duration", "a missing file")
-        try writeTestMedia(file, seconds: 5)
-        await shows([three: "00:10.25"], "duration", "and one read late")
+        await shows([three: "00:08.50", outer: "00:08.50"])
+        let file = folder.appendingPathComponent("media/c.wav")
+        let away = folder.appendingPathComponent("media/c.wav.away")
+        try FileManager.default.moveItem(at: file, to: away)
+        await advanceUntil("the watch reports it gone") { self.store.problems[self.c] != nil }
+        await shows([three: "00:03.50", outer: "00:03.50"], "duration", "a missing file")
+        try FileManager.default.moveItem(at: away, to: file)
+        await advanceUntil("and back") { self.store.problems[self.c] == nil }
+        await shows([three: "00:08.50", outer: "00:08.50"], "duration", "and one read late")
     }
 
     /// Flow `a_running_group_counts_with_a_bar`.
@@ -956,6 +973,7 @@ final class GroupLengthFlowTests: XCTestCase {
 
             await transport(.pause(cue: group))
             await assertEventually("held") { self.bar(group)?.colour == MarkColour.caution }
+            try await rig.advance(0.2)
             let held = text(group)
             try await rig.advance(1)
             XCTAssertEqual(text(group), held)
@@ -965,7 +983,7 @@ final class GroupLengthFlowTests: XCTestCase {
             await assertEventually { abs(self.seconds(group) - 4) < 0.2 }
 
             await transport(.stopAll)
-            await assertEventually("at rest") { self.text(group) == at && self.bar(group) == nil }
+            await advanceUntil("at rest") { self.text(group) == at && self.bar(group) == nil }
         }
         // Next by hand: the length stays and the count goes on.
         await transport(.start(cue: three))
@@ -976,17 +994,17 @@ final class GroupLengthFlowTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(bar(three)).fraction, 3 / 14, accuracy: 0.02, "of the same length")
         // An edit while it runs changes the length, and so the bar, at once.
         try await set(c, .preWait(6))
-        await assertEventually { abs((self.bar(three)?.fraction ?? 0) - 3 / 20) < 0.02 }
+        await advanceUntil("the new bar") { abs((self.bar(self.three)?.fraction ?? 1) - 3 / 20) < 0.02 }
         XCTAssertEqual(seconds(three), 3, accuracy: 0.2)
         await transport(.stopAll)
-        await assertEventually { self.text(self.three) == "00:20.00" && self.bar(self.three) == nil }
+        await advanceUntil("at rest") { self.text(self.three) == "00:20.00" && self.bar(self.three) == nil }
         // Loaded to a time: the point, yellow.
         await transport(.load(cue: timeline, at: 5))
-        await assertEventually { self.text(self.timeline) == "00:05.00" }
+        await advanceUntil("loaded") { self.text(self.timeline) == "00:05.00" }
         XCTAssertEqual(try XCTUnwrap(bar(timeline)).fraction, 0.5, accuracy: 0.001)
         XCTAssertEqual(bar(timeline)?.colour, MarkColour.caution)
         await transport(.stopAll)
-        await assertEventually("run to its end") { self.text(self.timeline) == "00:10.00" }
+        await advanceUntil("at rest") { self.text(self.timeline) == "00:10.00" }
         await transport(.start(cue: timeline))
         try await rig.advance(11)
         await assertEventually { !self.running(self.timeline) && self.bar(self.timeline) == nil }
@@ -996,9 +1014,10 @@ final class GroupLengthFlowTests: XCTestCase {
     /// Flow `past_its_length_or_without_one`.
     func testPastItsLengthOrWithoutOne() async throws {
         try await set(playlist, .groupMode(type: "playlist", loop: true, shuffle: false))
-        try await set(Self.id(32), .kindFields(["infinite_loop": .bool(true)]))
+        try await set(Self.id(32), .kindFields(["last_slice_play_count": .int(0)]))
         await shows([playlist: "00:15.00", timeline: "00:10.00"])
-        _ = try await add(.mic, 92, to: three, at: 3)
+        try await send(.reparentCue(random, list: list, parent: three, index: 3))
+        expandAll()
         await shows([three: "00:00.00"])
         for group in [playlist, timeline, three, startFirst, enter, random] { await transport(.start(cue: group)) }
         try await rig.advance(4)
@@ -1131,9 +1150,9 @@ final class GroupLengthFlowTests: XCTestCase {
 
         // Loaded past the join: the value, no bar.
         await transport(.stopAll)
-        await assertEventually { self.store.progress.isEmpty }
+        await advanceUntil("stopped") { self.store.progress.isEmpty }
         await transport(.load(cue: a, at: 8))
-        await assertEventually { self.text(self.a) == "00:08.00" }
+        await advanceUntil("loaded") { self.text(self.a) == "00:08.00" }
         XCTAssertEqual(post(a), "00:07.00")
         XCTAssertNil(bar(a, "postWait"))
     }
@@ -1191,7 +1210,7 @@ final class GroupLengthFlowTests: XCTestCase {
         await assertEventually { field.stringValue == "00:21.500" }
         field = await box([startFirst])
         XCTAssertEqual(field.stringValue, "")
-        field = await box([playlist, timeline])
+        field = await box([timeline, playlist])
         XCTAssertEqual(field.stringValue, "")
         XCTAssertEqual(field.placeholderString, loc("inspector.mixed"))
         field = await box([startFirst, random])
