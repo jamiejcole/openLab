@@ -650,6 +650,7 @@ fn after(s: &mut OfflineShow, seconds: f64, n: u128) -> Option<ProgressItem> {
 
 /// The item of cue `n` shows `elapsed` of `length`, within a report's time.
 #[track_caller]
+#[allow(clippy::expect_used)]
 fn counts(item: Option<ProgressItem>, elapsed: f64, length: f64) {
     let item = item.expect("an item");
     assert!((item.elapsed - elapsed).abs() < 0.1, "{item:?}");
@@ -696,7 +697,7 @@ fn a_running_group_counts_with_a_bar() {
         s.transport(TransportAction::PauseAll);
         s.run(SEC / 10);
         let paused = after(&mut s, 1.0, n);
-        counts(paused.clone(), 2.0, length);
+        counts(paused, 2.0, length);
         assert_eq!(after(&mut s, 1.0, n), paused, "it stands");
         s.transport(TransportAction::ResumeAll);
         counts(after(&mut s, 1.0, n), 3.0, length);
