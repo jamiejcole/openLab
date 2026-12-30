@@ -514,6 +514,16 @@ impl CueEngine {
         self.problems.unsignalled = self.problems.unsignalled.saturating_add(1);
     }
 
+    /// Whether the problems, and the tree of the cues, have followed the last edit.
+    pub(super) fn problems_followed(&self) -> bool {
+        matches!(self.problems.pending, Pending::Clean)
+    }
+
+    /// Every cue's place, as of the last edit followed.
+    pub(super) fn cue_tree(&self) -> &CueIndex {
+        &self.problems.model.tree
+    }
+
     /// The cue's static problems (CUE-06); empty when it has none.
     pub fn problems(&self, cue: CueId) -> &[CueProblem] {
         if self.problems.started_broken.contains(&cue) {
@@ -829,12 +839,17 @@ impl CueEngine {
                 structural,
                 added,
             } => {
+                // With the groups it left, read before the tree follows.
+                self.shown.dirty.extend(&touched);
+                let tree = &self.problems.model.tree;
+                (self.shown.dirty).extend(structural.iter().flat_map(|c| tree.ancestors(*c)));
                 if !structural.is_empty() {
                     self.playheads_before_edit(cx.ws, &structural);
                 }
                 if !self.update_problems(&touched, &structural, &added, cx) {
                     self.rebuild_problems(cx);
                 }
+                self.shown_look_inside(cx.ws, &structural);
             }
         }
     }
@@ -843,6 +858,7 @@ impl CueEngine {
     /// warnings recounted.
     fn rebuild_problems(&mut self, cx: &mut Ctx) {
         self.problems.pending = Pending::Clean;
+        self.shown.all = true;
         // The playheads that leave their positions to the old index keep them first.
         self.keep_playhead_orders();
         self.problems.model = model_facts(cx.ws);
@@ -1434,6 +1450,9 @@ impl CueEngine {
             let shown_now: &[CueProblem] = if started_broken { STARTED_BROKEN } else { &new };
             let same = self.problems(cue) == shown_now;
             let held = (self.problems.current.get(&cue)).map_or(&[][..], Vec::as_slice);
+            if held != new.as_slice() {
+                self.shown.dirty.insert(cue);
+            }
             if same && held == new.as_slice() {
                 if let Some(before) = cleared {
                     self.report(cue, before, cx.now, cx);

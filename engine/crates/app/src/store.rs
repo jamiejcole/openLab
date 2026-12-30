@@ -1216,6 +1216,8 @@ impl Store {
             },
             RuntimeChange::GoProtection { active } => self.go_protected = active,
             RuntimeChange::Warning { warning } => self.warned(warning),
+            // Not drawn yet.
+            RuntimeChange::ShownTimes(_) => {}
             RuntimeChange::MediaDuration(duration) => {
                 let held = self.durations.get(&duration.cue);
                 if held.and_then(|d| d.picture.as_ref()) != duration.picture.as_ref() {

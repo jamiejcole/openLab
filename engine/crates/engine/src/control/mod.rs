@@ -1806,6 +1806,7 @@ impl Doc {
                 .collect(),
             warnings: self.warnings.clone(),
             media_durations: self.checks.media_durations(),
+            shown_times: self.model.engine().shown_times(),
             auditioning: self.model.engine().auditioning().collect(),
         }
     }

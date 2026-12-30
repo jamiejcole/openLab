@@ -741,6 +741,28 @@ fn a_playlist_does_not_wait_out_a_disarmed_childs_pre_wait() {
 }
 
 #[test]
+fn the_shown_length_does_not_time_the_follow_on() {
+    // A looping playlist in a timeline is shown with one pass; the timeline still never ends.
+    // A start-first group is shown with no length; what follows it waits for its chain.
+    let endless = grp(2, playlist(true, false), vec![wait(20, 1.0)]);
+    let timeline = timed(grp(1, TIMELINE, vec![endless]), 0.0, 0.0, AF);
+    let chain = vec![timed(wait(30, 1.0), 0.0, 0.0, AF), wait(31, 1.0)];
+    let first = timed(grp(3, ENTER, chain), 0.0, 0.0, AF);
+    let mut rig = Rig::new(vec![timeline, memo(4), first, memo(5)]);
+    let shown: Vec<_> = (rig.engine.take_shown_times(&rig.ws).into_iter())
+        .filter_map(|t| Some((t.cue, t.length?)))
+        .collect();
+    assert_eq!(shown, [(id(1), 1.0), (id(2), 1.0)]);
+    rig.go(0);
+    let later = rig.tick(5000);
+    assert!(starts(&later).iter().all(|(c, _)| *c != id(4)), "{later:?}");
+    assert!(rig.state(1).is_active());
+    rig.start(5000, 3);
+    rig.tick(6000);
+    assert!(starts(&rig.tick(7000)).contains(&(id(5), 7000)));
+}
+
+#[test]
 fn looping_playlist_wraps_until_it_is_stopped() {
     let p = timed(
         grp(1, playlist(true, false), vec![wait(10, 1.0), wait(11, 1.0)]),

@@ -1243,6 +1243,7 @@ pub(crate) mod head_tests {
             playlist_next: Vec::new(),
             warnings: Vec::new(),
             media_durations: Vec::new(),
+            shown_times: Vec::new(),
             auditioning: Vec::new(),
         })
     }

@@ -330,6 +330,7 @@ fn guest_snapshot(snapshot: Snapshot) -> Snapshot {
         playlist_next,
         warnings,
         media_durations,
+        shown_times,
     } = snapshot;
     Snapshot {
         revision,
@@ -354,6 +355,7 @@ fn guest_snapshot(snapshot: Snapshot) -> Snapshot {
         playlist_next,
         warnings: warnings.into_iter().map(guest_warning).collect(),
         media_durations,
+        shown_times,
     }
 }
 
@@ -574,6 +576,7 @@ fn guest_change(change: RuntimeChange) -> RuntimeChange {
         | RuntimeChange::PlaylistNext { .. }
         | RuntimeChange::GoProtection { .. }
         | RuntimeChange::MediaDuration(_)
+        | RuntimeChange::ShownTimes(_)
         | RuntimeChange::TimecodeInput(_)) => change,
     }
 }

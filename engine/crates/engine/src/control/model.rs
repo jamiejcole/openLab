@@ -8,6 +8,7 @@
 
 use std::ops::{Deref, DerefMut};
 
+use openlab_core::protocol::CueShownTimes;
 use openlab_core::{
     Action, CommandError, CueEngine, CueId, EngineConfigError, Footprint, Input, RunId, SampleTime,
     Workspace, is_audition_run,
@@ -58,6 +59,11 @@ impl DocModel {
             return runs.any(|(c, r, _)| (c, r) == (cue, run));
         }
         self.engine.run_of(cue) == Some(run) || self.engine.preview_run(cue) == Some(run)
+    }
+
+    /// [`CueEngine::take_shown_times`] on this workspace.
+    pub(super) fn take_shown_times(&mut self) -> Vec<CueShownTimes> {
+        self.engine.take_shown_times(&self.ws)
     }
 
     /// [`CueEngine::handle`] on this workspace.

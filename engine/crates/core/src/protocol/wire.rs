@@ -831,6 +831,9 @@ pub enum RuntimeChange {
     /// relinked, its trims or slices were edited, the cue went away): all fields absent = not
     /// known now.
     MediaDuration(CueMediaDuration),
+    /// What a group or a playlist's child shows changed (an edit, undo or redo, a file's
+    /// length arriving, a cue found broken or armed); not sent for what stayed as it was.
+    ShownTimes(CueShownTimes),
     /// What a cue list following incoming timecode reads now (TRG-04; the Timecode Status
     /// window, QLab 5 manual p. 167): sent when it starts or stops following, as its state or
     /// problem changes, and at each new frame it reads while the code runs.
@@ -932,6 +935,23 @@ pub struct CueMediaDuration {
     /// track's. Absent with `audio_tracks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_track: Option<u32>,
+}
+
+/// What the cue list shows for a group, and for the child of a playlist, in seconds rounded
+/// down to the millisecond. Worked out by the engine for display, never saved; playback does
+/// not go by it. Both absent: the cue has nothing of its own to show any more (a group's cell
+/// is then blank, and a cue's Post-Wait is its own).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CueShownTimes {
+    pub cue: CueId,
+    /// A group's length. Absent: it has none (start first, random; its cell is blank). Zero:
+    /// it is empty, or a playlist holds a child whose length is unknown or endless.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    /// Of a playlist's child only, shown for its Post-Wait, which is not edited there: the time
+    /// from its start to the next child's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_wait: Option<f64>,
 }
 
 /// An Audio cue's file as its probe read it.

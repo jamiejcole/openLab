@@ -14,7 +14,7 @@ use super::server::{
     PatchLiveLevels, PlayheadEntry, PlaylistNextEntry, ProgressItem, RouteEntry, StageEntry,
     WaitProgress,
 };
-use super::wire::{CueMediaDuration, RuntimeChange, WireProblem, WireWarning};
+use super::wire::{CueMediaDuration, CueShownTimes, RuntimeChange, WireProblem, WireWarning};
 use super::{ProtocolError, ServerMessage, decode_server};
 use crate::cue::{Cue, CueKind};
 use crate::effects::EffectCatalogue;
@@ -116,6 +116,7 @@ fn snapshot(value: &mut Value, left: &mut Left) {
     list::<PlaylistNextEntry>(value, "playlist_next", &[], left);
     list::<WireWarning>(value, "warnings", &[], left);
     list::<CueMediaDuration>(value, "media_durations", &["picture", "audio_file"], left);
+    list::<CueShownTimes>(value, "shown_times", &[], left);
     if let Some(workspace) = value.get_mut("workspace") {
         settings(workspace, left);
         for list in items(workspace, "cue_lists") {

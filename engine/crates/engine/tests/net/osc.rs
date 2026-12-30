@@ -219,6 +219,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
         playlist_next: vec![],
         warnings: vec![],
         media_durations: vec![],
+        shown_times: Vec::new(),
         auditioning: Vec::new(),
     }
 }

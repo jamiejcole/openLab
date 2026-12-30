@@ -32,6 +32,9 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
   - What acts on everything (Pause All, Stop All, a panic) goes over `under_way`, the cues with a runtime in tree order, and allocates nothing for the others; so do the problem queries a snapshot asks.
   - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the moment (`Slots::news`, which a moment ends with taking) while no duck has begun or ended and nothing was edited.
   - The same notes, in order and counted (`Slots::changes`, `work`), are what `repeats.rs` and `queue.rs` go by; they are of one call.
+- **Shown lengths** (`shown.rs`): a group's length in the cue list and a playlist child's time to the next one, for display only (rows Q2225, Q2226). Playback never reads them; keep them apart from `span_of` (they share only `Pass` and `step_of`).
+  - The binary takes the changed values after `handle` (`take_shown_times`); a flag check when nothing a length goes by changed: an edit (from `sync_problems`), a cue's problems or arming, a file's length. Each group touched and around it is worked out once. Never work one out per progress report.
+  - Kept values equal `shown_times_afresh` (property in `tests/cue_engine/incremental.rs`). Something new a length goes by must add its cue to `shown.dirty`.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger

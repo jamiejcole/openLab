@@ -472,6 +472,32 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertNil(old.mediaDurations)
     }
 
+    /// The snapshot's `shown_times` and the `shown_times` runtime change.
+    func testShownTimesDecode() throws {
+        func times(_ n: String, _ length: Double?, _ postWait: Double?) -> CueShownTimes {
+            CueShownTimes(cue: "00000000-0000-0000-0000-0000000000\(n)", length: length, postWait: postWait)
+        }
+        guard case .snapshot(let snap) = try ServerMessage.decode(try Fixtures.text("server", "snapshot")) else {
+            return XCTFail("snapshot")
+        }
+        XCTAssertEqual(snap.shownTimes, [times("0c", 17, nil)])
+        guard
+            case .runtime(_, let changes) = try ServerMessage.decode(
+                try Fixtures.text("server", "runtime_shown_times"))
+        else { return XCTFail("runtime") }
+        let decoded: [CueShownTimes] = changes.compactMap {
+            if case .shownTimes(let t) = $0 { return t }
+            return nil
+        }
+        XCTAssertEqual(
+            decoded, [times("0c", 14, nil), times("0d", 0, 0), times("0a", nil, 7), times("0b", nil, nil)])
+        // A snapshot without the field (none) still decodes.
+        var bare = try Fixtures.json("server", "snapshot")
+        bare["snapshot"]?["shown_times"] = nil
+        guard case .snapshot(let old) = try ServerMessage.decode(try bare.text()) else { return XCTFail("bare") }
+        XCTAssertNil(old.shownTimes)
+    }
+
     /// A channel count outside what a file can have (1 to 64) is a peer's mistake: not known, never a
     /// matrix of 0 or 100 000 rows.
     func testAnImpossibleChannelCountFromAPeerIsNotKnown() throws {

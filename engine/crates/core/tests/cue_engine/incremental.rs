@@ -9,7 +9,10 @@
 
 use crate::common::*;
 use crate::heap::allocated;
+use openlab_core::protocol::CueShownTimes;
 use openlab_core::*;
+use proptest::prelude::*;
+use std::collections::BTreeMap;
 
 fn sound(n: u128, file: &str) -> Cue {
     let mut c = cue(n, audio());
@@ -27,6 +30,8 @@ struct Twin {
     inc: CueEngine,
     full: CueEngine,
     now: SampleTime,
+    /// The shown lengths as a client holds them, from the changes alone.
+    shown: BTreeMap<CueId, CueShownTimes>,
 }
 
 impl Twin {
@@ -38,6 +43,7 @@ impl Twin {
             inc: CueEngine::new(config),
             full: CueEngine::new(config),
             now: 0,
+            shown: BTreeMap::new(),
         };
         twin.input(Input::Tick);
         twin
@@ -50,6 +56,17 @@ impl Twin {
         assert_eq!(a, b, "the same actions as a full rebuild");
         assert_eq!(self.inc.unsignalled_model_changes(), 0);
         self.inc.verify_problem_cache(&self.ws).unwrap();
+        for times in self.inc.take_shown_times(&self.ws) {
+            if times.length.is_none() && times.post_wait.is_none() {
+                self.shown.remove(&times.cue);
+            } else {
+                self.shown.insert(times.cue, times);
+            }
+        }
+        let kept = self.inc.shown_times();
+        assert_eq!(self.shown.values().cloned().collect::<Vec<_>>(), kept);
+        let afresh = self.inc.shown_times_afresh(&self.ws);
+        assert_eq!(kept, afresh, "as worked out from nothing");
         assert_eq!(self.inc.broken_cues(), self.full.broken_cues());
         for list in &self.ws.cue_lists {
             assert_eq!(self.inc.playhead(list.id), self.full.playhead(list.id));
@@ -1165,4 +1182,148 @@ fn an_edit_of_a_big_timeline_group_looks_at_the_cues_in_it_only_for_its_mode() {
     let before = twin.inc.problem_checks();
     twin.edit(set(7, CueProperty::Name { value: "b".into() }));
     assert_eq!(twin.inc.problem_checks(), before + 1);
+}
+
+/// One thing done to a show: which of its cues and a second one, and what.
+#[derive(Clone, Debug)]
+struct Done {
+    what: u8,
+    a: u16,
+    b: u16,
+    n: u8,
+}
+
+fn done() -> impl Strategy<Value = Done> {
+    (0u8..13, any::<u16>(), any::<u16>(), 0u8..8).prop_map(|(what, a, b, n)| Done { what, a, b, n })
+}
+
+fn a_new_cue(next: &mut u128, n: u8) -> Cue {
+    let mut id = || {
+        *next += 1;
+        *next
+    };
+    match n {
+        0 => wait(id(), 2.0),
+        1 => memo(id()),
+        2 | 3 => sound(id(), "a.wav"),
+        4 => grp(id(), GroupMode::Timeline, vec![wait(id(), 1.0)]),
+        5 => grp(
+            id(),
+            GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            vec![
+                sound(id(), "b.wav"),
+                grp(id(), GroupMode::Timeline, vec![wait(id(), 3.0)]),
+            ],
+        ),
+        6 => grp(id(), GroupMode::StartRandom, vec![wait(id(), 1.0)]),
+        _ => grp(id(), GroupMode::Timeline, Vec::new()),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(prop_cases(192)))]
+
+    /// Whatever is edited, undone, redone, moved or deleted, and whenever files' lengths
+    /// arrive, the kept shown lengths equal all of them worked out again (`Twin::input`).
+    #[test]
+    fn kept_shown_lengths_equal_a_full_recompute(
+        steps in prop::collection::vec((done(), any::<bool>()), 1..40),
+    ) {
+        let mut next = 100;
+        let cues = (0..8).map(|n| a_new_cue(&mut next, n)).collect();
+        let mut twin = Twin::new(cues);
+        for (step, call) in steps {
+            let ids: Vec<CueId> = twin.ws.cues().map(|c| c.id).collect();
+            let groups: Vec<CueId> = (twin.ws.cues())
+                .filter(|c| matches!(c.kind, CueKind::Group { .. }))
+                .map(|c| c.id)
+                .collect();
+            let pick = |of: &[CueId], n: u16| of.get(usize::from(n) % of.len().max(1)).copied();
+            let (cue, other) = (pick(&ids, step.a), pick(&ids, step.b));
+            let parent = pick(&groups, step.b).filter(|_| step.n != 0);
+            let at = Position {
+                list: list_id(1),
+                parent,
+                index: 0,
+            };
+            let set = |property| cue.map(|id| Command::SetCueProperty { id, property });
+            let value = f64::from(step.n);
+            let command = match step.what {
+                0 => Some(Command::AddCue {
+                    at,
+                    cue: a_new_cue(&mut next, step.n),
+                    auto_number: false,
+                }),
+                1 => cue.map(|id| Command::RemoveCue { id }),
+                2 => cue.map(|id| Command::ReparentCue { id, to: at }),
+                3 => set(CueProperty::PreWait { value }),
+                4 => set(CueProperty::Armed {
+                    value: step.n % 2 == 0,
+                }),
+                5 => set(CueProperty::GroupMode {
+                    value: match step.n % 4 {
+                        0 => GroupMode::Timeline,
+                        1 => GroupMode::StartRandom,
+                        n => GroupMode::Playlist {
+                            loop_: n == 3,
+                            shuffle: false,
+                        },
+                    },
+                }),
+                6 => {
+                    let crossfade = PlaylistCrossfade {
+                        on: step.n % 2 == 0,
+                        duration: value,
+                        ..Default::default()
+                    };
+                    set(CueProperty::Crossfade { value: crossfade })
+                }
+                _ => None,
+            };
+            match step.what {
+                7 | 8 => {
+                    let peeked = match step.what {
+                        7 => twin.history.peek_undo(),
+                        _ => twin.history.peek_redo(),
+                    };
+                    let Some(footprint) = peeked.map(|c| c.footprint()) else {
+                        continue;
+                    };
+                    let changed = match step.what {
+                        7 => twin.history.undo(&mut twin.ws),
+                        _ => twin.history.redo(&mut twin.ws),
+                    };
+                    assert!(changed.unwrap());
+                    twin.inc.model_changed_cues(&footprint);
+                    twin.full.model_changed();
+                }
+                9 | 10 => {
+                    let Some(cue) = other else { continue };
+                    let frames = (step.n > 0).then(|| u64::from(step.n) * 700);
+                    let lengths = vec![(cue, frames)];
+                    twin.input(match step.what {
+                        9 => Input::CueLengths { lengths },
+                        _ => Input::CuePassLengths { lengths },
+                    });
+                }
+                _ => {
+                    let Some(command) = command else { continue };
+                    let footprint = command.footprint();
+                    if twin.history.execute(&mut twin.ws, command).is_err() {
+                        continue;
+                    }
+                    twin.inc.model_changed_cues(&footprint);
+                    twin.full.model_changed();
+                }
+            }
+            // Or the next step's edit comes in before the engine is called.
+            if call {
+                twin.input(Input::Tick);
+            }
+        }
+        twin.input(Input::Tick);
+    }
 }

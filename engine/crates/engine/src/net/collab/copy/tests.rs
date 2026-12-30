@@ -23,6 +23,7 @@ fn snapshot(cues: Vec<Cue>) -> Snapshot {
         playlist_next: vec![],
         warnings: vec![],
         media_durations: vec![],
+        shown_times: Vec::new(),
     }
 }
 

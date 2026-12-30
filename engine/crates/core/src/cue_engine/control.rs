@@ -230,6 +230,7 @@ impl CueEngine {
             return;
         }
         self.repeats.forget_loads();
+        self.shown.dirty.insert(target);
         if model.armed == armed {
             self.armed.remove(&target);
         } else {
@@ -241,6 +242,7 @@ impl CueEngine {
     /// A new call: the binary has applied the last call's `SetArmed` changes to the model,
     /// so the model rules again, including any edit made since.
     pub(super) fn sync_armed(&mut self) {
+        self.shown.dirty.extend(self.armed.keys());
         self.armed.clear();
         self.armed_lists.clear();
     }

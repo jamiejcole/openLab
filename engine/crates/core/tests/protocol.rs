@@ -167,6 +167,11 @@ fn snapshot() -> Snapshot {
             }
             .into(),
         ],
+        shown_times: vec![CueShownTimes {
+            cue: cue_id(12),
+            length: Some(17.0),
+            post_wait: None,
+        }],
         auditioning: Vec::new(),
     }
 }
@@ -2631,6 +2636,28 @@ fn fixtures() -> Vec<(String, Sample)> {
                     audio_track: None,
                 }),
             ],
+        }),
+    );
+    // A group, a playlist's child that is one, a group with no length that is a child, and a cue
+    // with nothing to show any more.
+    add(
+        "runtime_shown_times",
+        server(ServerMessage::Runtime {
+            seq: 47,
+            changes: [
+                (12, Some(14.0), None),
+                (13, Some(0.0), Some(0.0)),
+                (10, None, Some(7.0)),
+                (11, None, None),
+            ]
+            .map(|(cue, length, post_wait)| {
+                RuntimeChange::ShownTimes(CueShownTimes {
+                    cue: cue_id(cue),
+                    length,
+                    post_wait,
+                })
+            })
+            .to_vec(),
         }),
     );
     // A Video cue's lengths and format: a video's, and a still's with its typed duration.
@@ -8569,6 +8596,13 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
             .collect(),
         media_durations: (cues.iter())
             .filter_map(|c| worst_lengths(c).map(Into::into))
+            .collect(),
+        shown_times: (ids.iter())
+            .map(|&cue| CueShownTimes {
+                cue,
+                length: Some(WORST_SECONDS),
+                post_wait: Some(WORST_SECONDS),
+            })
             .collect(),
         warnings: cues
             .iter()

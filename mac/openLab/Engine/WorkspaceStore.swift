@@ -1542,6 +1542,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 if runtimeWarnings.count > Self.maxRuntimeWarnings {
                     runtimeWarnings.removeFirst(runtimeWarnings.count - Self.maxRuntimeWarnings)
                 }
+            case .shownTimes:
+                // Not drawn yet.
+                break
             case .mediaDuration(let d):
                 // The Time & Loops tab draws the file once its length is known (AUD-14).
                 mediaDurations[d.cue] = d

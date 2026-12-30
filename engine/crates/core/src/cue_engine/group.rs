@@ -29,11 +29,34 @@ pub(super) struct Sequence {
 
 /// One pass of a playlist, in samples from its first child's start.
 #[derive(Clone, Copy, Debug, Default)]
-struct Pass {
+pub(super) struct Pass {
     /// Where the child after the last would start.
-    next: SampleTime,
+    pub(super) next: SampleTime,
     /// Where the last of them is over.
-    end: SampleTime,
+    pub(super) end: SampleTime,
+}
+
+impl Pass {
+    /// With one more child after it, `span` long from its start and `step` long to the start of
+    /// the one behind it.
+    pub(super) fn then(self, (span, step): (SampleTime, SampleTime)) -> Self {
+        Self {
+            next: self.next.saturating_add(step),
+            end: self.end.max(self.next.saturating_add(span)),
+        }
+    }
+}
+
+/// From a playlist child's start to the next one's: all of its `span`, less the crossfade where
+/// the two overlap, which takes no more than its `action`.
+pub(super) fn step_of(
+    span: SampleTime,
+    action: SampleTime,
+    kind: &CueKind,
+    overlap: Option<SampleTime>,
+) -> SampleTime {
+    let join = if overlaps(kind) { overlap } else { None };
+    span.saturating_sub(join.unwrap_or(0).min(action))
 }
 
 /// What has a playlist go on to its next child.
@@ -316,8 +339,7 @@ impl CueEngine {
         if !plays {
             return Some((0, 0));
         }
-        let ahead = if overlaps(&c.kind) { overlap } else { 0 };
-        Some((span, span.saturating_sub(ahead.min(action))))
+        Some((span, step_of(span, action, &c.kind, Some(overlap))))
     }
 
     /// One pass of a playlist over `children`, from the first one's start.
@@ -329,11 +351,7 @@ impl CueEngine {
         cx: &Ctx,
     ) -> Option<Pass> {
         (children.into_iter()).try_fold(Pass::default(), |pass, c| {
-            let (span, step) = self.turn_of(c, overlap, how, cx)?;
-            Some(Pass {
-                next: pass.next.saturating_add(step),
-                end: pass.end.max(pass.next.saturating_add(span)),
-            })
+            Some(pass.then(self.turn_of(c, overlap, how, cx)?))
         })
     }
 
@@ -1355,7 +1373,13 @@ impl CueEngine {
         self.action_span(cue, 0, false, cx)
     }
 
-    fn action_span(&self, cue: &Cue, depth: usize, as_set: bool, cx: &Ctx) -> Option<SampleTime> {
+    pub(super) fn action_span(
+        &self,
+        cue: &Cue,
+        depth: usize,
+        as_set: bool,
+        cx: &Ctx,
+    ) -> Option<SampleTime> {
         Some(match &cue.kind {
             // A movie that holds its last picture ends only when it is stopped.
             CueKind::Video {
