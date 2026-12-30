@@ -23,6 +23,8 @@
   - By hand (`Step::ByHand`) it is cut and started afresh at once. More than 8 leaving: the oldest is cut.
 
 ## By hand (`playlist_skip`, `leave`)
+
+- Asked for by a second trigger, or by itself as `Input::PlaylistSkip` (OSC `playlist/next`, `previous`): that one is ignored on a playlist that is broken or panicking (`skip_asked`), and goes to the audition of one that only auditions. A stop sent after it calls it off (`may_start`).
 - Next and previous: the current child goes down over `X`, or what it has left if less, from where it is; one still rising is held there first (Rise to Here on the same sample). One that falls already goes on falling. What cannot fall (a wait, a group, a pre-wait) stops at once.
 - Previous on the first child, no loop: it falls, nothing arrives and the playlist ends stopped (`GroupRun::cut_short`), so nothing follows it. Next past the last: it falls and the playlist completes.
 - The child that arrived is stopped while another falls: `cut_short` too. The leaving one stopped: nothing else changes. A later "next" that starts a child clears `cut_short`.
