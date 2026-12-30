@@ -1184,6 +1184,39 @@ fn an_edit_of_a_big_timeline_group_looks_at_the_cues_in_it_only_for_its_mode() {
     assert_eq!(twin.inc.problem_checks(), before + 1);
 }
 
+#[test]
+fn shown_lengths_are_worked_out_once_for_each_group_they_touch() {
+    let playlist = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    let inner = grp(2, playlist, (10..60).map(|n| sound(n, "a.wav")).collect());
+    let mut twin = Twin::new(vec![
+        grp(1, GroupMode::Timeline, vec![inner]),
+        grp(3, GroupMode::Timeline, vec![wait(4, 1.0)]),
+    ]);
+    // Counted around `inc`'s own `take_shown_times`, without `Twin::input`'s full recompute.
+    let worked = |twin: &mut Twin, input: Input| {
+        let before = twin.inc.shown_groups_worked_out();
+        twin.inc.handle(&twin.ws, input, twin.now);
+        twin.inc.take_shown_times(&twin.ws);
+        twin.inc.shown_groups_worked_out() - before
+    };
+    // A file's length: the groups around its cue only.
+    let lengths = vec![(id(10), Some(700))];
+    assert_eq!(worked(&mut twin, Input::CueLengths { lengths }), 2);
+    assert_eq!(worked(&mut twin, Input::Tick), 0);
+    // One edit of all fifty children: each group once.
+    let commands: Vec<Command> = (10..60)
+        .map(|n| set(n, CueProperty::PreWait { value: 1.0 }))
+        .collect();
+    let command = Command::Transaction { commands };
+    let footprint = command.footprint();
+    twin.history.execute(&mut twin.ws, command).unwrap();
+    twin.inc.model_changed_cues(&footprint);
+    assert_eq!(worked(&mut twin, Input::Tick), 2);
+}
+
 /// One thing done to a show: which of its cues and a second one, and what.
 #[derive(Clone, Debug)]
 struct Done {

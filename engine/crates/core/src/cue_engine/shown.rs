@@ -260,9 +260,11 @@ impl CueEngine {
                         action.map(|action| {
                             let span = pre.saturating_add(action);
                             let step = step_of(span, action, &c.kind, overlap);
-                            let group = overlap.is_some() && !overlaps(&c.kind);
-                            let group = group && matches!(c.kind, CueKind::Group { .. });
-                            if !group && (*loop_ || last != Some(at)) {
+                            // A group in a crossfading playlist shows none, as in QLab 5.
+                            let none = overlap.is_some()
+                                && !overlaps(&c.kind)
+                                && matches!(c.kind, CueKind::Group { .. });
+                            if !none && (*loop_ || last != Some(at)) {
                                 to_next = step.saturating_sub(pre);
                             }
                             (span, step)
