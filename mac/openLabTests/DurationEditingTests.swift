@@ -737,3 +737,477 @@ final class CueListDurationTests: XCTestCase {
         XCTAssertEqual(log.sent, 0)
     }
 }
+
+/// The length of a group in the cue list and the Basics tab, and a playlist child's time to the next one as its
+/// Post-Wait (as QLab 5.6.5 draws them), in the app on the real engine.
+@MainActor
+final class GroupLengthFlowTests: XCTestCase {
+    /// The cues of `mac/TestShows/GroupLengths` (tones A 10 s, B 5 s, C 5 s): a start first, an enter, a
+    /// timeline, a playlist and a random group of A and B, an empty group, and a playlist of A, B and C.
+    private static func id(_ n: Int) -> ModelID { ModelID(String(format: "00001055-0000-4000-8000-%012d", n)) }
+    private let startFirst = id(10)
+    private let enter = id(20)
+    private let timeline = id(30)
+    private let playlist = id(40)
+    private let random = id(50)
+    private let empty = id(60)
+    private let three = id(70)
+    private let (a, b, c) = (id(71), id(72), id(73))
+
+    private var rig: Rig!
+    private var wc: WorkspaceWindowController!
+    private var store: WorkspaceStore { rig.store }
+    private var list: ModelID { shownList(of: wc) }
+    private var folder: URL!
+
+    override func setUp() async throws {
+        rig = try await Rig.open("GroupLengths") { folder in
+            self.folder = folder
+            for (name, seconds) in [("a", 10.0), ("b", 5), ("c", 5)] {
+                try writeTestMedia(folder.appendingPathComponent("media/\(name).wav"), seconds: seconds)
+            }
+        }
+        wc = WorkspaceWindowController(store: rig.store)
+        wc.presentSheet = { _ in }
+        wc.window?.setContentSize(NSSize(width: 1200, height: 800))
+        await assertEventually("the show is up and its files are read") {
+            self.wc.cueList.listID != nil && self.store.shownTimes[self.three]?.length == 20
+        }
+        expandAll()
+    }
+
+    override func tearDown() async throws {
+        wc?.window?.close()
+        rig?.client.stop()
+        (wc, rig) = (nil, nil)
+    }
+
+    // MARK: Using the app
+
+    private var outline: NSOutlineView { wc.cueList.outlineView }
+
+    private func expandAll() {
+        for root in wc.cueList.roots { outline.expandItem(root, expandChildren: true) }
+    }
+
+    private func cell(_ id: ModelID, _ column: String = "duration") -> CueCell? {
+        guard let node = wc.cueList.node(id) else { return nil }
+        let row = outline.row(forItem: node)
+        let at = outline.column(withIdentifier: NSUserInterfaceItemIdentifier(column))
+        guard row >= 0, at >= 0 else { return nil }
+        return outline.view(atColumn: at, row: row, makeIfNecessary: true) as? CueCell
+    }
+
+    private func text(_ id: ModelID, _ column: String = "duration") -> String? { cell(id, column)?.label.stringValue }
+    private func post(_ id: ModelID) -> String? { text(id, "postWait") }
+
+    private func bar(_ id: ModelID, _ column: String = "duration") -> (fraction: Double, colour: NSColor)? {
+        cell(id, column)?.progress.progress
+    }
+
+    /// The seconds a cell reads, NaN for none, so a comparison with it fails.
+    private func seconds(_ id: ModelID, _ column: String = "duration") -> Double {
+        text(id, column).flatMap(CueTime.parse) ?? .nan
+    }
+
+    private func shows(
+        _ expected: [ModelID: String], _ column: String = "duration", _ what: String = "", line: UInt = #line
+    ) async {
+        let read = { expected.keys.reduce(into: [ModelID: String]()) { $0[$1] = self.text($1, column) } }
+        _ = await eventually { read() == expected }
+        XCTAssertEqual(read(), expected, what, line: line)
+    }
+
+    private func send(_ commands: Command..., line: UInt = #line) async throws {
+        let command = try XCTUnwrap(Command.transaction(commands), line: line)
+        guard case .success = await store.send(command: command) else { return XCTFail("\(command)", line: line) }
+    }
+
+    private func set(_ id: ModelID, _ property: CueProperty, line: UInt = #line) async throws {
+        try await send(.setProperty(id, property), line: line)
+    }
+
+    private func crossfade(_ group: ModelID, on: Bool = true, seconds: Double = 3) async throws {
+        var fade = PlaylistCrossfade()
+        fade.on = on
+        fade.duration = seconds
+        try await set(group, .crossfade(fade))
+    }
+
+    private func add(
+        _ kind: NewCueKind, _ n: Int, to group: ModelID, at index: Int, _ fields: [String: JSONValue] = [:]
+    ) async throws -> ModelID {
+        let id = Self.id(n)
+        let cue = try DurationEditingTests.newCue(kind, id: id, number: "x\(n)", name: "added \(n)", fields)
+        try await send(.addCue(cue, list: list, parent: group, index: index))
+        await assertEventually { self.wc.cueList.node(id) != nil }
+        expandAll()
+        return id
+    }
+
+    private func transport(_ action: TransportAction, line: UInt = #line) async {
+        guard case .success = await store.transport(action) else { return XCTFail("\(action)", line: line) }
+    }
+
+    private func countDown(_ column: String) throws {
+        let header = try XCTUnwrap(outline.tableColumns.first { $0.identifier.rawValue == column })
+        wc.cueList.outlineView(outline, didClick: header)
+    }
+
+    private func running(_ id: ModelID) -> Bool { store.cueStates[id]?.state == .running }
+
+    // MARK: Flows
+
+    /// Flows `group_modes_show_their_length` and `crossfade_and_loop_shorten_the_length`.
+    func testGroupModesShowTheirLengthAndCrossfadeAndLoopShortenIt() async throws {
+        let blank = [startFirst: "", enter: "", random: ""]
+        await shows(blank.merging([timeline: "00:10.00", playlist: "00:15.00", empty: "00:00.00"]) { $1 })
+        // A's pre-wait counts; post-waits, continue modes and the group's own pre-wait do not.
+        for first in [11, 21, 31, 41, 51] { try await set(Self.id(first), .preWait(3)) }
+        try await set(Self.id(31), .postWait(4))
+        try await set(Self.id(41), .continueMode("auto_continue"))
+        try await set(timeline, .preWait(2))
+        try await set(playlist, .preWait(2))
+        await shows(blank.merging([timeline: "00:13.00", playlist: "00:18.00", empty: "00:00.00"]) { $1 })
+
+        await shows([three: "00:20.00"])
+        try await crossfade(three)
+        await shows([three: "00:14.00"], "duration", "crossfading")
+        try await set(three, .groupMode(type: "playlist", loop: true, shuffle: false))
+        await shows([three: "00:11.00"], "duration", "looping")
+        try await set(three, .groupMode(type: "playlist", loop: true, shuffle: true))
+        try await set(three, .preWait(1))  // a change to see the list by
+        await shows([three: "00:11.00"], "duration", "shuffled")
+        try await send(.removeCue(b), .removeCue(c))
+        try await set(three, .groupMode(type: "playlist", loop: false, shuffle: false))
+        await shows([three: "00:10.00"], "duration", "one child")
+    }
+
+    /// Flows `what_counts_in_a_groups_length` and `an_unknown_or_endless_child`.
+    func testWhatCountsInAGroupsLengthAndAnUnknownOrEndlessChild() async throws {
+        try await set(Self.id(32), .armed(false))
+        try await set(Self.id(42), .armed(false))
+        await shows([timeline: "00:10.00", playlist: "00:10.00"], "duration", "a playlist drops a disarmed child")
+        _ = try await add(.memo, 80, to: playlist, at: 2)
+        try await set(Self.id(80), .preWait(2))
+        let hold = try await add(.wait, 81, to: playlist, at: 3, ["duration": .double(4)])
+        await shows([playlist: "00:16.00", hold: "00:04.00"], "duration", "a memo's pre-wait and a wait")
+        // An inner group counts its own length, in the group above too.
+        try await send(.reparentCue(playlist, list: list, parent: timeline, index: 0))
+        await shows([timeline: "00:16.00", playlist: "00:16.00"], "duration", "a group inside")
+        // A Mic with no duration has no known end: a playlist with one reads zero, a timeline ignores it.
+        _ = try await add(.mic, 82, to: playlist, at: 0)
+        await shows([playlist: "00:00.00", timeline: "00:10.00"], "duration", "an unknown child")
+        try await send(.removeCue(Self.id(82)))
+        try await send(.reparentCue(startFirst, list: list, parent: three, index: 3))
+        await shows([three: "00:00.00", startFirst: ""], "duration", "a start first group inside a playlist")
+    }
+
+    /// Flow `the_length_follows_edits_undo_and_late_files`.
+    func testTheLengthFollowsEditsUndoAndLateFiles() async throws {
+        try await send(.reparentCue(three, list: list, parent: timeline, index: 0))
+        expandAll()
+        func step(_ what: String, _ length: String, line: UInt = #line, _ edit: () async throws -> Void) async throws {
+            let before = [three: text(three) ?? "", timeline: text(timeline) ?? ""]
+            try await edit()
+            await shows([three: length, timeline: length], "duration", what, line: line)
+            _ = await store.undo()
+            await shows(before, "duration", "\(what): undo", line: line)
+            _ = await store.redo()
+            await shows([three: length, timeline: length], "duration", "\(what): redo", line: line)
+        }
+        await shows([three: "00:20.00", timeline: "00:20.00"])
+        try await step("a pre-wait", "00:22.00") { try await self.set(self.b, .preWait(2)) }
+        try await step("a trim", "00:19.00") { try await self.set(self.a, .kindFields(["start_time": .double(3)])) }
+        try await step("a rate", "00:15.50") { try await self.set(self.a, .kindFields(["rate": .double(2)])) }
+        try await step("a crossfade", "00:09.50") { try await self.crossfade(self.three) }
+        try await step("the crossfade time", "00:11.50") { try await self.crossfade(self.three, seconds: 2) }
+        try await step("the mode", "00:05.00") { try await self.set(self.three, .groupMode(type: "timeline", loop: false, shuffle: false)) }
+        // Moved out of both, C is gone from each at once.
+        try await send(.reparentCue(c, list: list, parent: nil, index: 0))
+        await shows([three: "00:05.00", timeline: "00:05.00"], "duration", "a child moved out of a timeline")
+
+        // A file that goes missing takes its length with it, and gives it back when it returns.
+        try await set(three, .groupMode(type: "playlist", loop: false, shuffle: false))
+        try await crossfade(three, on: false)
+        await shows([three: "00:10.50"])
+        let file = folder.appendingPathComponent("media/b.wav")
+        try FileManager.default.removeItem(at: file)
+        try await set(b, .kindFields(["start_time": .double(0.25)]))  // has the engine look again
+        await shows([three: "00:05.50"], "duration", "a missing file")
+        try writeTestMedia(file, seconds: 5)
+        await shows([three: "00:10.25"], "duration", "and one read late")
+    }
+
+    /// Flow `a_running_group_counts_with_a_bar`.
+    func testARunningGroupCountsWithABar() async throws {
+        try await crossfade(three)
+        for (group, length) in [(timeline, 10.0), (three, 14.0)] {
+            let at = CueTime.format(length)
+            await shows([group: at])
+            XCTAssertNil(bar(group))
+            await transport(.start(cue: group))
+            try await rig.advance(3)
+            await assertEventually("counting up") { abs(self.seconds(group) - 3) < 0.2 }
+            XCTAssertEqual(try XCTUnwrap(bar(group)).fraction, 3 / length, accuracy: 0.02)
+            XCTAssertEqual(bar(group)?.colour, .systemGreen)
+
+            await transport(.pause(cue: group))
+            await assertEventually("held") { self.bar(group)?.colour == MarkColour.caution }
+            let held = text(group)
+            try await rig.advance(1)
+            XCTAssertEqual(text(group), held)
+            await transport(.resume(cue: group))
+            await assertEventually("green again") { self.bar(group)?.colour == .systemGreen }
+            try await rig.advance(1)
+            await assertEventually { abs(self.seconds(group) - 4) < 0.2 }
+
+            await transport(.stopAll)
+            await assertEventually("at rest") { self.text(group) == at && self.bar(group) == nil }
+        }
+        // Next by hand: the length stays and the count goes on.
+        await transport(.start(cue: three))
+        try await rig.advance(2)
+        await transport(.playlistNext(cue: three))
+        try await rig.advance(1)
+        await assertEventually { abs(self.seconds(three) - 3) < 0.2 }
+        XCTAssertEqual(try XCTUnwrap(bar(three)).fraction, 3 / 14, accuracy: 0.02, "of the same length")
+        // An edit while it runs changes the length, and so the bar, at once.
+        try await set(c, .preWait(6))
+        await assertEventually { abs((self.bar(three)?.fraction ?? 0) - 3 / 20) < 0.02 }
+        XCTAssertEqual(seconds(three), 3, accuracy: 0.2)
+        await transport(.stopAll)
+        await assertEventually { self.text(self.three) == "00:20.00" && self.bar(self.three) == nil }
+        // Loaded to a time: the point, yellow.
+        await transport(.load(cue: timeline, at: 5))
+        await assertEventually { self.text(self.timeline) == "00:05.00" }
+        XCTAssertEqual(try XCTUnwrap(bar(timeline)).fraction, 0.5, accuracy: 0.001)
+        XCTAssertEqual(bar(timeline)?.colour, MarkColour.caution)
+        await transport(.stopAll)
+        await assertEventually("run to its end") { self.text(self.timeline) == "00:10.00" }
+        await transport(.start(cue: timeline))
+        try await rig.advance(11)
+        await assertEventually { !self.running(self.timeline) && self.bar(self.timeline) == nil }
+        XCTAssertEqual(text(timeline), "00:10.00")
+    }
+
+    /// Flow `past_its_length_or_without_one`.
+    func testPastItsLengthOrWithoutOne() async throws {
+        try await set(playlist, .groupMode(type: "playlist", loop: true, shuffle: false))
+        try await set(Self.id(32), .kindFields(["infinite_loop": .bool(true)]))
+        await shows([playlist: "00:15.00", timeline: "00:10.00"])
+        _ = try await add(.mic, 82, to: three, at: 3)
+        await shows([three: "00:00.00"])
+        for group in [playlist, timeline, three, startFirst, enter, random] { await transport(.start(cue: group)) }
+        try await rig.advance(4)
+        await assertEventually { abs(self.seconds(self.playlist) - 4) < 0.2 }
+        XCTAssertEqual(text(three), "00:00.00", "unknown, throughout")
+        XCTAssertNil(bar(three))
+        for group in [startFirst, enter, random] {
+            XCTAssertEqual(text(group), "", "no length, running or not")
+            XCTAssertNil(bar(group))
+        }
+        await assertEventually("its running child counts") { abs(self.seconds(Self.id(11)) - 4) < 0.2 }
+        try await rig.advance(13)
+        await assertEventually("past the length") { self.bar(self.playlist) == nil && self.bar(self.timeline) == nil }
+        XCTAssertTrue(running(playlist) && running(timeline), "still marked running")
+        XCTAssertEqual([text(playlist), text(timeline)], ["00:15.00", "00:10.00"])
+        try await rig.advance(1)
+        XCTAssertEqual([text(playlist), text(timeline), text(three)], ["00:15.00", "00:10.00", "00:00.00"])
+    }
+
+    /// Flow `a_group_counts_down`.
+    func testAGroupCountsDown() async throws {
+        try await set(playlist, .groupMode(type: "playlist", loop: true, shuffle: false))
+        try countDown("duration")
+        await shows([timeline: "00:10.00", playlist: "00:15.00", empty: "00:00.00", random: ""])
+        await transport(.start(cue: playlist))
+        await transport(.start(cue: random))
+        try await rig.advance(3)
+        await assertEventually("the time left") { abs(self.seconds(self.playlist) - 12) < 0.2 }
+        XCTAssertEqual(try XCTUnwrap(bar(playlist)).fraction, 0.2, accuracy: 0.02, "the same bar")
+        XCTAssertEqual(text(random), "")
+        await transport(.pause(cue: playlist))
+        await assertEventually { self.bar(self.playlist)?.colour == MarkColour.caution }
+        XCTAssertEqual(seconds(playlist), 12, accuracy: 0.2)
+        await transport(.resume(cue: playlist))
+        try await rig.advance(13)
+        await assertEventually("past the length") { self.bar(self.playlist) == nil }
+        XCTAssertEqual(text(playlist), "00:15.00")
+        try countDown("duration")
+        await transport(.stopAll)
+        await transport(.start(cue: playlist))
+        try await rig.advance(3)
+        await assertEventually("up again") { abs(self.seconds(self.playlist) - 3) < 0.2 }
+    }
+
+    /// Flow `playlist_children_show_the_time_to_the_next`.
+    func testPlaylistChildrenShowTheTimeToTheNext() async throws {
+        await shows([a: "00:10.00", b: "00:05.00", c: "00:00.00"], "postWait")
+        try await set(a, .postWait(8))
+        try await crossfade(three)
+        await shows([a: "00:07.00", b: "00:02.00", c: "00:00.00"], "postWait", "crossfading")
+        try await set(three, .groupMode(type: "playlist", loop: true, shuffle: false))
+        await shows([c: "00:02.00"], "postWait", "looping")
+
+        // Neither the cell nor the inspector's box can be typed in.
+        let node = try XCTUnwrap(wc.cueList.node(a))
+        wc.cueList.selectAsUser([a])
+        wc.cueList.doubleClick(
+            row: outline.row(forItem: node),
+            column: outline.column(withIdentifier: NSUserInterfaceItemIdentifier("postWait")))
+        await settle()
+        XCTAssertNil(wc.cueList.editingCell)
+        XCTAssertTrue(wc.window?.makeFirstResponder(outline) == true)
+        XCTAssertTrue(wc.cueList.beginEditFromKey("postWait"), "the key is taken")
+        XCTAssertNil(wc.cueList.editingCell)
+        await assertEventually { self.wc.inspector.shownIDs == [self.a] }
+        XCTAssertFalse(wc.inspector.postWaitField.isEnabled)
+        XCTAssertEqual(wc.inspector.postWaitField.stringValue, "00:07.000")
+        XCTAssertTrue(wc.inspector.continuePopup.isEnabled)
+        // Read out as drawn.
+        let spoken = wc.cueList.spokenRow(node)
+        XCTAssertTrue(spoken.contains(String(format: loc("spoken.postWait"), SpokenCue.time(7))), spoken)
+
+        // Several together: the box types into the ones that can, the child's own stays.
+        wc.cueList.selectAsUser([a, Self.id(31)])
+        await assertEventually { self.wc.inspector.shownIDs.count == 2 }
+        let box = wc.inspector.postWaitField
+        XCTAssertTrue(box.isEnabled)
+        XCTAssertEqual(box.placeholderString, loc("inspector.mixed"))
+        XCTAssertTrue(box.window?.makeFirstResponder(box) == true)
+        let typing = try XCTUnwrap(box.currentEditor() as? NSTextView)
+        typing.insertText("6", replacementRange: NSRange(location: 0, length: box.stringValue.utf16.count))
+        typing.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        await assertEventually { self.store.model?.cue(Self.id(31))?.postWait == 6 }
+        XCTAssertEqual(store.model?.cue(a)?.postWait, 8)
+
+        // Out of the playlist its own value is back, and can be typed.
+        try await send(.reparentCue(a, list: list, parent: nil, index: 0))
+        await shows([a: "00:08.00"], "postWait", "moved out")
+        XCTAssertTrue(wc.cueList.beginCellEdit(a, column: "postWait"))
+        // Moved back while it is being typed in, the cell is only shown again.
+        try await send(.reparentCue(a, list: list, parent: three, index: 0))
+        await assertEventually { self.wc.cueList.editingCell == nil }
+        await shows([a: "00:07.00"], "postWait")
+    }
+
+    /// Flow `the_time_to_the_join_counts`.
+    func testTheTimeToTheJoinCounts() async throws {
+        try await crossfade(three)
+        await shows([a: "00:07.00", b: "00:02.00"], "postWait")
+        await transport(.start(cue: three))
+        try await rig.advance(3)
+        await assertEventually { abs(self.seconds(self.a, "postWait") - 3) < 0.2 }
+        XCTAssertEqual(try XCTUnwrap(bar(a, "postWait")).fraction, 3 / 7, accuracy: 0.02)
+        XCTAssertEqual(bar(a, "postWait")?.colour, .systemGreen)
+        XCTAssertNil(bar(b, "postWait"))
+        await transport(.pause(cue: three))
+        await assertEventually { self.bar(self.a, "postWait")?.colour == MarkColour.caution }
+        try await rig.advance(1)
+        XCTAssertEqual(seconds(a, "postWait"), 3, accuracy: 0.2, "held")
+        try countDown("postWait")
+        XCTAssertEqual(seconds(a, "postWait"), 4, accuracy: 0.2, "the time left")
+        XCTAssertEqual(post(b), "00:02.00")
+        try countDown("postWait")
+        await transport(.resume(cue: three))
+        try await rig.advance(5)
+        await assertEventually("after the join") { self.post(self.a) == "00:07.00" && self.bar(self.a, "postWait") == nil }
+        XCTAssertTrue(running(a), "still fading out")
+        await assertEventually("B counts its own") { self.bar(self.b, "postWait") != nil }
+        XCTAssertEqual(seconds(b, "postWait"), 1, accuracy: 0.2)
+
+        // Next by hand: the old child's cell rests, the new one's counts.
+        await transport(.stopAll)
+        await transport(.start(cue: three))
+        try await rig.advance(2)
+        await transport(.playlistNext(cue: three))
+        try await rig.advance(1)
+        await assertEventually { self.bar(self.b, "postWait") != nil && self.bar(self.a, "postWait") == nil }
+        XCTAssertEqual(post(a), "00:07.00")
+        XCTAssertEqual(seconds(b, "postWait"), 1, accuracy: 0.2)
+
+        // Loaded past the join: the value, no bar.
+        await transport(.stopAll)
+        await assertEventually { self.store.progress.isEmpty }
+        await transport(.load(cue: a, at: 8))
+        await assertEventually { self.text(self.a) == "00:08.00" }
+        XCTAssertEqual(post(a), "00:07.00")
+        XCTAssertNil(bar(a, "postWait"))
+    }
+
+    /// Flow `group_lengths_in_show_mode_a_narrow_window_and_the_inspector`.
+    func testGroupLengthsInShowModeANarrowWindowAndTheInspector() async throws {
+        let window = try XCTUnwrap(wc.window)
+        let column = try XCTUnwrap(outline.tableColumns.first { $0.identifier.rawValue == "duration" })
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        window.layoutIfNeeded()
+        _ = try await add(.wait, 83, to: empty, at: 0, ["duration": .double(3700)])
+        await shows([empty: "1:01:40.00"], "duration", "over an hour")
+        window.layoutIfNeeded()
+        let label = try XCTUnwrap(cell(empty)?.label)
+        cell(empty)?.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(label.frame.width, label.intrinsicContentSize.width - 0.5, "not cut")
+        XCTAssertGreaterThanOrEqual(column.width, wc.cueList.widestTimeWidth())
+
+        await transport(.start(cue: three))
+        try await rig.advance(5)
+        await assertEventually { abs(self.seconds(self.three) - 5) < 0.2 }
+        func drawn(_ when: String, line: UInt = #line) throws {
+            XCTAssertEqual(seconds(three), 5, accuracy: 0.2, when, line: line)
+            XCTAssertEqual(try XCTUnwrap(bar(three), when, line: line).fraction, 0.25, accuracy: 0.02, line: line)
+            XCTAssertEqual(text(playlist), "00:15.00", when, line: line)
+        }
+        try drawn("the least window")
+        let group = try XCTUnwrap(wc.cueList.node(three))
+        outline.collapseItem(group)
+        try drawn("collapsed")
+        outline.expandItem(group)
+        try drawn("expanded")
+        outline.scrollRowToVisible(outline.numberOfRows - 1)
+        outline.scrollRowToVisible(0)
+        try drawn("scrolled away and back")
+        guard case .success = await store.setShowMode(true).value else { return XCTFail("show mode") }
+        await assertEventually { self.store.showMode }
+        try drawn("Show Mode")
+        guard case .success = await store.setShowMode(false).value else { return XCTFail("edit mode") }
+        await assertEventually { !self.store.showMode }
+
+        // The Basics tab: greyed, in milliseconds, the length at rest and while running.
+        window.setContentSize(NSSize(width: 1200, height: 800))
+        let inspector = wc.inspector
+        func box(_ cues: [ModelID]) async -> NSTextField {
+            wc.cueList.selectAsUser(cues)
+            await assertEventually { inspector.shownIDs == cues }
+            XCTAssertFalse(inspector.durationField.isEnabled)
+            return inspector.durationField
+        }
+        var field = await box([three])
+        XCTAssertEqual(field.stringValue, "00:20.000", "the length, not the count")
+        try await set(c, .preWait(1.5))
+        await assertEventually { field.stringValue == "00:21.500" }
+        field = await box([startFirst])
+        XCTAssertEqual(field.stringValue, "")
+        field = await box([playlist, timeline])
+        XCTAssertEqual(field.stringValue, "")
+        XCTAssertEqual(field.placeholderString, loc("inspector.mixed"))
+        field = await box([startFirst, random])
+        XCTAssertEqual(field.stringValue, "")
+        XCTAssertNil(field.placeholderString)
+
+        wc.popOutInspector(present: false)
+        _ = await box([three])
+        XCTAssertEqual(inspector.durationField.stringValue, "00:21.500")
+        wc.popInInspector()
+    }
+
+    /// The app forgets a cue's shown times with the cue, and all of them with its engine.
+    func testShownTimesGoWithTheirCueAndTheirEngine() async throws {
+        XCTAssertEqual(store.shownTimes[c]?.postWait, 0)
+        try await send(.removeCue(c))
+        await assertEventually { self.store.shownTimes[self.c] == nil }
+        store.clearRuntime()
+        XCTAssertTrue(store.shownTimes.isEmpty)
+        await assertEventually { self.text(self.three) == "" && self.post(self.a) == "00:00.00" }
+    }
+}
