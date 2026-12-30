@@ -929,7 +929,7 @@ fn the_broken_childs_end_comes_from_its_nominal_length_when_its_start_did_not_te
 
 #[test]
 fn the_follow_counts_the_remaining_childrens_pre_waits_and_any_kind_of_child() {
-    // The rest: a Wait with a 2 s pre-wait (2 + 3 s), a disarmed sound (its pre-wait only, 1 s),
+    // The rest: a Wait with a 2 s pre-wait (2 + 3 s), a disarmed sound (passed over: nothing),
     // a memo (0) and a sound with static problems (skipped: its 0.5 s pre-wait only).
     let mut disarmed = timed(sound(13), 1.0, 0.0, ContinueMode::DoNotContinue);
     disarmed.armed = false;
@@ -955,8 +955,8 @@ fn the_follow_counts_the_remaining_childrens_pre_waits_and_any_kind_of_child() {
     action_length(&mut rig, 0, 10, 10_000);
     failed_while_playing(&mut rig, 2000, 10);
     rig.tick(10_000);
-    assert_eq!(rig.engine.next_deadline(), Some(16_500));
-    assert_eq!(starts(&rig.tick(16_500)), vec![(id(2), 16_500)]);
+    assert_eq!(rig.engine.next_deadline(), Some(15_500));
+    assert_eq!(starts(&rig.tick(15_500)), vec![(id(2), 15_500)]);
     for n in [12, 13, 14] {
         assert_eq!(rig.state(n), CueState::Idle);
     }
@@ -1626,7 +1626,7 @@ proptest! {
     /// QLab check Q2: whichever child breaks while playing and whatever follows it, the
     /// playlist starts no further child, its action ends on the broken child's nominal end, and
     /// the cue after the group starts on the sample the group would have ended on had every
-    /// child played its nominal length (each pre-wait plus each armed child's length).
+    /// child played its nominal length (each armed child's pre-wait and length).
     #[test]
     fn q2_a_halted_playlist_follows_when_its_nominal_run_would_have_ended(
         mut kids in prop::collection::vec(kid(), 1..6),
@@ -1639,7 +1639,7 @@ proptest! {
         kids[b].len = kids[b].len.max(2);
         let after = 1 + after.index(usize::try_from(kids[b].len - 1).unwrap()) as u64;
         // The reference: the nominal schedule of the whole playlist.
-        let span = |k: &Kid| k.pre + if k.armed { k.len } else { 0 };
+        let span = |k: &Kid| if k.armed { k.pre + k.len } else { 0 };
         let action_start: u64 = kids[..b].iter().map(span).sum::<u64>() + kids[b].pre;
         let end = action_start + kids[b].len;
         let follow = end + kids[b + 1..].iter().map(span).sum::<u64>();

@@ -29,6 +29,7 @@ A Group is a cue like any other (pre-wait, post-wait, continue, operations, seco
 - No loop: completes after the last child. Loop: wraps, never completes on its own (stop or devamp it).
 - Shuffle: each pass plays every child once in a fresh order fixed at the pass start; removed children are skipped, added ones play from the next pass. A pass never opens with the child that closed the previous one (two or more children).
 - Unshuffled: the next child is the one after the current as the group stands when the trigger fires (a reorder applies; a removed current child is followed by the one that took its place).
+- A disarmed child is passed over at once: no run, its pre-wait neither waited nor counted in the playlist's nominal end or a load to a time (QLab 5, row Q2225).
 - A pass in which no child could start ends the playlist; so does a cut (SKILL.md, cycles).
 - Paused playlist: if the current child's end (or a failure before it played) arrives dated before the pause, the playlist moves on at the resume (next child on the resume sample; if it was the last, the group completes there). A failure while playing that arrives during the pause halts it as below, counted from the resume. A pause never ends a playlist early or skips children.
 - Next child (`playlist_mark.rs`, the cue list's mark), idle: the first child a start plays, by `start_path` (the one decision `start` also follows).

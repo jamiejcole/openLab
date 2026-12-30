@@ -298,6 +298,10 @@ impl CueEngine {
         (depth, as_set): (usize, bool),
         cx: &Ctx,
     ) -> Option<(SampleTime, SampleTime)> {
+        // A playlist passes over a disarmed child, pre-wait and all.
+        if !as_set && !self.is_armed(c) {
+            return Some((0, 0));
+        }
         let span = self.span_of(c, depth, as_set, cx)?;
         let Some(overlap) = overlap else {
             return Some((span, span));
@@ -307,7 +311,7 @@ impl CueEngine {
         // starts, and is over sooner.
         let plays = match as_set {
             true => action >= overlap,
-            false => self.is_armed(c) && !self.has_problems(c.id),
+            false => !self.has_problems(c.id),
         };
         if !plays {
             return Some((0, 0));
@@ -803,6 +807,12 @@ impl CueEngine {
                     break;
                 }
                 self.cut_leaving(child, at, cx);
+            } else if (self.position_in(children, child))
+                .and_then(|i| children.get(i))
+                .is_some_and(|c| self.passed_over(c))
+            {
+                p.current = Some((child, u64::MAX));
+                continue;
             }
             self.start(child, at, route, cx);
             if let Some(Slot::Active(run)) = self.slots.get(&child) {
@@ -829,6 +839,12 @@ impl CueEngine {
             Some(until) => Came::Falls(until),
             None => Came::Nothing,
         }
+    }
+
+    /// Whether a playlist reaching its child `c` goes past it at once: disarmed, and with no run
+    /// for this to be a second trigger of.
+    fn passed_over(&self, c: &Cue) -> bool {
+        !self.is_armed(c) && !self.busy(c.id)
     }
 
     /// Whether the child `c` of a playlist that crossfades plays if it is started now. One that has a
@@ -1510,6 +1526,8 @@ impl CueEngine {
                     return Came::Falls(until);
                 }
                 self.cut_leaving(next.id, at, cx);
+            } else if self.passed_over(next) {
+                continue;
             }
             self.start(next.id, at, route, cx);
             if self.busy(next.id) {

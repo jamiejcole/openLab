@@ -728,6 +728,19 @@ fn playlist_plays_children_one_after_another() {
 }
 
 #[test]
+fn a_playlist_does_not_wait_out_a_disarmed_childs_pre_wait() {
+    let mut off = timed(wait(11, 1.0), 4.0, 0.0, DNC);
+    off.armed = false;
+    let children = vec![wait(10, 2.0), off, wait(12, 2.0)];
+    let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+    rig.go(0);
+    let tick = rig.tick(2000);
+    assert_eq!(starts(&tick), [(id(12), 2000)]);
+    assert_eq!(changes(&tick, 11), []);
+    assert_eq!(changes(&rig.tick(4000), 1), [(CueState::Idle, 4000)]);
+}
+
+#[test]
 fn looping_playlist_wraps_until_it_is_stopped() {
     let p = timed(
         grp(1, playlist(true, false), vec![wait(10, 1.0), wait(11, 1.0)]),
@@ -3151,14 +3164,14 @@ fn a_playlist_loaded_to_a_time_starts_the_child_the_time_reaches() {
             disarmed(),
             false,
             13.0,
-            vec![(12, 0, 1000)],
+            vec![(12, 0, 3000)],
         ),
         (
             "in a disarmed one's wait",
             disarmed(),
             false,
             11.0,
-            vec![(12, 1000, 0)],
+            vec![(12, 0, 1000)],
         ),
         (
             "a broken one passed",
