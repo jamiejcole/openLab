@@ -6858,21 +6858,7 @@ fn x5_a_consoles_target_shows_in_the_cell() {
     s.click(strings::LAUNCH_NEW);
     s.until("the window", |s| !s.h.state().windows().is_empty());
     let mut s = lists_in(s, &["Start", "Devamp"]);
-    let port = {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
-    };
-    s.edit(Command::SetWorkspaceSetting {
-        setting: openlab_core::WorkspaceSetting::OscPort { value: port },
-    });
-    let mut console = None;
-    s.until("the show listens", |_| {
-        console = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
-        console.is_some()
-    });
-    let mut console = console.unwrap();
-    let limit = std::time::Duration::from_secs(20);
-    console.set_read_timeout(Some(limit)).unwrap();
+    let mut console = listening(&mut s);
     // Each packet between two C0 bytes, both ways. What is taken gets no answer.
     let mut told = console.try_clone().unwrap();
     let mut tell = |address: &str, text: Option<&str>| {
@@ -6937,20 +6923,25 @@ fn x5_a_consoles_target_shows_in_the_cell() {
 
 /// A console connected to the show's own OSC port, with every right.
 fn listening(s: &mut Screen) -> std::net::TcpStream {
-    let port = {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
-    };
-    s.edit(Command::SetWorkspaceSetting {
-        setting: openlab_core::WorkspaceSetting::OscPort { value: port },
-    });
     s.edit(Command::SetOscRights {
         target: openlab_core::OscRightsTarget::NoPasscode,
         rights: openlab_core::OscRights::ALL,
     });
-    let mut console = None;
-    s.until("the show listens", |_| {
-        console = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+    let (mut tries, mut port, mut console) = (0, 0, None);
+    s.until("the show listens", |s| {
+        // Another program may take the port before the show has it: then on another.
+        if tries % 100 == 0 {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            port = free.local_addr().unwrap().port();
+            drop(free);
+            s.edit(Command::SetWorkspaceSetting {
+                setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+            });
+        }
+        tries += 1;
+        // Windows tries for two seconds where nobody listens.
+        let limit = std::time::Duration::from_millis(50);
+        console = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), limit).ok();
         console.is_some()
     });
     let console = console.unwrap();
