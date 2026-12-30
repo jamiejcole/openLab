@@ -432,7 +432,7 @@ impl CueEngine {
 
     /// The child of a playlist that `offset` samples into its action fall in: each child in turn
     /// (`order`; empty: as they stand) takes its nominal span, a looping playlist going round. One
-    /// that is not there or broken at run time is passed over, and one whose span is unknown or
+    /// that is disarmed or broken is passed over, and one whose span is unknown or
     /// endless takes all that is left. Where a crossfade has two playing, the one that ends first.
     /// None at or past the end, or if no child has a length.
     pub(super) fn child_at(
@@ -457,11 +457,17 @@ impl CueEngine {
         let walk = |offset: SampleTime| {
             let mut left = offset;
             for (place, c) in &pass {
-                if self.is_skipped(c) || matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
+                // A disarmed one is passed over even where the time falls on its start.
+                if !self.is_armed(c) || matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
                     continue;
                 }
                 match self.turn_of(c, overlap, (1, false), cx) {
-                    Some((span, step)) if left > 0 && left >= span => left -= step,
+                    // So is a broken one that has no time to wait out.
+                    Some((span, step))
+                        if left >= span && (left > 0 || span == 0 && self.has_problems(c.id)) =>
+                    {
+                        left -= step;
+                    }
                     _ => {
                         let (cue, place) = (c.id, *place);
                         return Ok(Aimed {

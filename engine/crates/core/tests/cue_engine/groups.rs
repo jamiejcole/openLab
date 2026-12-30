@@ -4493,3 +4493,50 @@ fn a_disarmed_child_on_its_own_way_is_passed_over_in_a_crossfading_playlist() {
     let said = rig.start(500, 1);
     assert_eq!(voice_starts(&said), [(id(11), 500, 0)]);
 }
+
+/// Loads playlist 1 to `time` seconds and starts it, running it past its end: whether `c` was
+/// loaded ahead of its turn, and whether `skipped` was ever loaded or run.
+fn loaded_and_started(rig: &mut Rig, time: f64, skipped: u128, c: u128) -> (bool, bool) {
+    let mut said = rig.at(100, Input::Load { cue: id(1), time });
+    let ready = rig.state(c) == CueState::Loaded;
+    said.extend(rig.start(200, 1));
+    for t in (1..=8).map(|n| 200 + n * 5000) {
+        said.extend(rig.tick(t));
+    }
+    let touched = changes(&said, skipped)
+        .iter()
+        .any(|(s, _)| *s != CueState::Idle);
+    (ready, touched)
+}
+
+#[test]
+fn a_playlist_loaded_to_a_join_loads_past_a_disarmed_child() {
+    for pre in [0.0, 2.0] {
+        let mut off = timed(wait(11, 5.0), pre, 0.0, DNC);
+        off.armed = false;
+        let children = vec![wait(10, 10.0), off, wait(12, 5.0)];
+        let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+        assert_eq!(loaded_and_started(&mut rig, 10.0, 11, 12), (true, false));
+        assert_eq!(rig.state(11), CueState::Idle);
+    }
+}
+
+#[test]
+fn a_looping_playlist_loaded_to_its_round_loads_past_a_disarmed_first_child() {
+    let mut off = wait(10, 5.0);
+    off.armed = false;
+    let children = vec![off, wait(11, 5.0)];
+    let mut rig = Rig::new(vec![grp(1, playlist(true, false), children)]);
+    assert_eq!(loaded_and_started(&mut rig, 5.0, 10, 11), (true, false));
+}
+
+#[test]
+fn a_playlist_loaded_to_a_join_loads_past_a_broken_child() {
+    let mut gone = sound(11);
+    if let CueKind::Audio { media, .. } = &mut gone.kind {
+        *media = None;
+    }
+    let children = vec![wait(10, 10.0), gone, wait(12, 5.0)];
+    let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+    assert!(loaded_and_started(&mut rig, 10.0, 11, 12).0);
+}
