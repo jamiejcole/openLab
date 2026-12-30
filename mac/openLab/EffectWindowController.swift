@@ -82,7 +82,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
             edits.store.changes.sink { [weak self] change in
                 switch change {
                 case .reset, .model: MainActor.assumeIsolated { self?.render() }
-                case .runtime, .progress, .waits, .notices: break
+                case .runtime, .progress, .waits, .shownTimes, .notices: break
                 }
             },
             edits.changed.sink { [weak self] changed in

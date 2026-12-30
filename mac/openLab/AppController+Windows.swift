@@ -69,7 +69,7 @@ extension AppController {
             keySubs[ObjectIdentifier(store)] = store.changes.sink { [weak self] change in
                 switch change {
                 case .reset, .model: MainActor.assumeIsolated { _ = self?.keys(for: store) }
-                case .runtime, .progress, .waits, .notices: break
+                case .runtime, .progress, .waits, .shownTimes, .notices: break
                 }
             }
             let doc = session.doc(of: store)
