@@ -1760,7 +1760,8 @@ impl Doc {
                 state: state.into(),
                 reason: engine.state_reason(cue, state).map(Into::into),
                 tailing: engine.is_tailing(cue),
-                crossfade: None,
+                crossfade: (engine.is_crossfading_out(cue))
+                    .then_some(openlab_core::protocol::WireCrossfade::Out),
             })
             .collect();
         let problems = self
