@@ -7500,7 +7500,6 @@ fn several_playlists_that_differ_read_mixed_and_an_edit_keeps_each_cues_rest() {
     // The second playlist of the show has its crossfade on already.
     for (title, seconds, on) in [(HOUSE, "2", false), (INTERVAL, "5", true)] {
         pick_row(&mut s, title, PLAIN);
-        eprintln!("selected {:?} {:?}", s.selected(), title);
         press(&mut s, Role::Tab, "Playlist");
         assert_eq!(ticked(&s, Role::CheckBox, strings::CROSSFADE), on);
         if !on {
