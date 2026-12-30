@@ -1,5 +1,5 @@
 {
-  "about": "A group's length over an hour at the least window with the sidebar, light: the time columns widen and nothing is cut, with a playlist running beside it.",
+  "about": "A group's length over an hour at the least window with the sidebar, light: the time columns widen and nothing is cut, then the group running.",
   "show": "GroupLengths",
   "media": {"media/a.wav": 10, "media/b.wav": 5, "media/c.wav": 5},
   "window": {"width": 1200, "height": 800},
@@ -17,9 +17,10 @@
     {"click": "toggle-inspector"},
     {"select": "8.1"},
     {"shot": "over-an-hour-least"},
+    {"select": "8"},
     {"key": "space"},
     {"advance": 6},
-    {"select": "7"},
+    {"select": "8"},
     {"shot": "running-least"}
   ]
 }
