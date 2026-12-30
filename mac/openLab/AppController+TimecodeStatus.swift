@@ -16,7 +16,7 @@ extension AppController {
         let changes = store.changes.filter { change in
             switch change {
             case .reset, .model, .runtime, .progress: return true
-            case .waits, .notices: return false
+            case .waits, .shownTimes, .notices: return false
             }
         }.map { _ in () }
         // `$timecodeInputs` publishes before it changes: hop one turn so the store holds the new value.

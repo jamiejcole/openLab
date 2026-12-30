@@ -1152,7 +1152,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             syncActive(changed: cues)
             redrawTree(cues)
         case .progress(let ids): redraw(ids)
-        case .waits: break
+        case .waits, .shownTimes: break
         case .notices: break
         }
     }

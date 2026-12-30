@@ -1664,6 +1664,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             if !waits.isEmpty { refresh(waits, columns: ["duration", "postWait"]) }
             refreshCart(ids)
         case .waits(let ids): refresh(ids, columns: ["preWait", "postWait"])
+        case .shownTimes: break
         case .notices: break
         }
     }

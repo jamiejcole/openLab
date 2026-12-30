@@ -837,7 +837,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 MainActor.assumeIsolated {
                     if let self, let id = self.cue?.id, ids.contains(id) { self.updateTimeLoopsProgress() }
                 }
-            case .waits, .notices: break
+            case .waits, .shownTimes, .notices: break
             }
         }
         connectionSub = store.$connectionState.sink { [weak self] state in  // willSet: use the emitted value
