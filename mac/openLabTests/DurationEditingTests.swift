@@ -804,7 +804,8 @@ final class GroupLengthFlowTests: XCTestCase {
     private func post(_ id: ModelID) -> String? { text(id, "postWait") }
 
     private func bar(_ id: ModelID, _ column: String = "duration") -> (fraction: Double, colour: NSColor)? {
-        cell(id, column)?.progress.progress
+        // Only a bar that is in the cell is drawn.
+        cell(id, column).flatMap { $0.progress.superview === $0 ? $0.progress.progress : nil }
     }
 
     /// The seconds a cell reads, NaN for none, so a comparison with it fails.
