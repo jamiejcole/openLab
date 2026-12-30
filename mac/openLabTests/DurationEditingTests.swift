@@ -1313,7 +1313,9 @@ final class GroupLengthFlowTests: XCTestCase {
         await assertEventually { inspector.preWaitField.stringValue == "24:00:00.000" }
         func whole(_ when: String, line: UInt = #line) {
             inspector.view.window?.layoutIfNeeded()
-            let column = [inspector.numberField, inspector.durationField, inspector.preWaitField, inspector.postWaitField]
+            let column = [
+                inspector.numberField, inspector.durationField, inspector.preWaitField, inspector.postWaitField,
+            ]
             let longest = NSTextField(string: "99:59:59.999")
             longest.font = inspector.preWaitField.font
             let needed = longest.cell?.cellSize.width ?? .infinity
