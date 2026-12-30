@@ -906,7 +906,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A running time with no stored end (a looping group, a still held on screen) can pass an hour
         // while it counts: the columns widen when it does, once, and narrow when it stops.
         max(
-            node.cue.raw["pre_wait"]?.doubleValue ?? 0, node.cue.postWait, restingDuration(node) ?? 0,
+            node.cue.raw["pre_wait"]?.doubleValue ?? 0, store.shownTimes[node.id]?.postWait ?? node.cue.postWait,
+            restingDuration(node) ?? 0,
             shownDurationSeconds(node) ?? 0)
     }
 
@@ -1658,13 +1659,17 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             refillPlayheadRows(heads.subtracting(cues))
             if !heads.isEmpty { playheadChanged() }
         case .progress(let ids):
-            // A Wait cue's post-wait counts with its action.
-            let waits = ids.filter { nodes[$0]?.cue.kindType == "wait" }
+            // A Wait cue's post-wait counts with its action, and so does a playlist child's time to the next.
+            let waits = ids.filter { nodes[$0]?.cue.kindType == "wait" || store.shownTimes[$0]?.postWait != nil }
             refresh(ids.subtracting(waits), columns: ["duration"])
             if !waits.isEmpty { refresh(waits, columns: ["duration", "postWait"]) }
             refreshCart(ids)
         case .waits(let ids): refresh(ids, columns: ["preWait", "postWait"])
-        case .shownTimes: break
+        case .shownTimes(let ids):
+            refreshDrawn(ids, columns: ["duration", "postWait"])
+            // A cell being typed in may have become one that is only shown.
+            placeCellEditor()
+            refreshCart(ids)
         case .notices: break
         }
     }
@@ -1949,6 +1954,19 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let all = outlineView.tableColumns
         let wanted = columns.map { ids in IndexSet(all.indices.filter { ids.contains(all[$0].identifier.rawValue) }) }
         outlineView.reloadData(forRowIndexes: rows, columnIndexes: wanted ?? IndexSet(all.indices))
+    }
+
+    /// Draws `columns` of the rows the table holds for `ids` again; a row not held is filled when the table
+    /// asks for it. One change can name every cue of a long show, so no row is looked up by its cue.
+    private func refreshDrawn(_ ids: Set<ModelID>, columns: [String]) {
+        var rows = IndexSet()
+        outlineView.enumerateAvailableRowViews { _, row in
+            if let node = outlineView.item(atRow: row) as? CueNode, ids.contains(node.id) { rows.insert(row) }
+        }
+        updateHoursShown(touched: ids)
+        let all = outlineView.tableColumns
+        let wanted = IndexSet(all.indices.filter { columns.contains(all[$0].identifier.rawValue) })
+        if !rows.isEmpty { outlineView.reloadData(forRowIndexes: rows, columnIndexes: wanted) }
     }
 
     /// Draws the playhead's mark again on the rows of `ids` (the row it left and the row it reached): the
@@ -2473,6 +2491,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             field != .target || InspectorEdit.targetKinds.contains(node.cue.kindType),
             // An auto-follow cue's post-wait is its duration, shown and not typed.
             field != .postWait || node.cue.raw["continue_mode"]?.stringValue != "auto_follow",
+            // A playlist child's post-wait is its time to the next one, shown and not typed.
+            field != .postWait || store.shownTimes[id]?.postWait == nil,
             let model = store.model
         else { return false }
         if let pending = takeCellEdit() { send(pending) }
@@ -2659,6 +2679,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         guard cell.column != "duration" || InspectorEdit.editsDuration(node.cue, media: store.mediaDurations[cell.id]),
             cell.column != "target" || InspectorEdit.targetKinds.contains(node.cue.kindType),
+            cell.column != "postWait" || store.shownTimes[cell.id]?.postWait == nil,
             let column = outlineView.tableColumns.firstIndex(where: { $0.identifier.rawValue == cell.column })
         else { return cancelCellEdit() }
         let row = outlineView.row(forItem: node)
@@ -2841,6 +2862,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 if shown == nil { cell.label.textColor = .systemYellow }
             }
         case "preWait", "postWait":
+            // A playlist child's Post-Wait is its time to the next one, whatever its own post-wait is.
+            if column == "postWait", let join = store.shownTimes[cue.id]?.postWait {
+                let counting = countingToJoin(cue.id, join)
+                let down = timeShown[column] == .remaining
+                text(CueTime.running(counting.map { down ? join - $0.elapsed : $0.elapsed } ?? join))
+                if join == 0 { cell.label.textColor = .secondaryLabelColor }
+                progress = counting.map { (($0.elapsed / join), barColour($0.colour)) }
+                break
+            }
             // A wait in progress counts, as QLab's columns do.
             if let wait = store.waits[cue.id]?[column == "preWait" ? .preWait : .postWait] {
                 text(CueTime.running(timeShown[column] == .full ? wait.elapsed : wait.remaining))
@@ -2935,6 +2965,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The seconds the Duration cell reads, nil for none; the column widths are worked out from the same.
     private func shownDurationSeconds(_ node: CueNode) -> Double? {
         let remaining = timeShown["duration"] == .remaining
+        // A group reads its shown length, or how far it is into it; past it, or with none, nothing counts.
+        if node.cue.kindType == "group" {
+            guard let length = store.shownTimes[node.id]?.length else { return nil }
+            guard let p = store.shownProgress(node.id), let left = p.remaining else { return length }
+            return remaining ? left : p.elapsed
+        }
         // The time of a cue whose effects ring on stands where it ended.
         if let p = tailStand(node) { return shownRunningTime(node, p) }
         // A cue loaded to a time stands there like a paused one: its Duration reads the point.
@@ -2989,17 +3025,37 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     func restingDuration(_ node: CueNode) -> Double? {
-        InspectorEdit.restingDuration(node.cue, media: store.mediaDurations[node.id])
+        InspectorEdit.restingDuration(node.cue, media: store.mediaDurations[node.id], times: store.shownTimes[node.id])
     }
+
+    /// A playlist child's way to the join while it counts there: from its start to `join` seconds, unless the
+    /// next one is already fading it out.
+    private func countingToJoin(_ id: ModelID, _ join: Double) -> (elapsed: Double, colour: NSColor)? {
+        guard let p = store.progress[id], p.elapsed < join, !store.crossfadingOut.contains(id) else { return nil }
+        return (p.elapsed, runColour(id))
+    }
+
+    /// The colour of a counting bar: yellow while paused or loaded at a point, green else.
+    private func runColour(_ id: ModelID) -> NSColor {
+        [.paused, .loaded].contains(displayState(id).state) ? MarkColour.caution : .systemGreen
+    }
+
+    private func barColour(_ colour: NSColor) -> NSColor { store.isLinkDown ? .secondaryLabelColor : colour }
 
     /// How far a running, paused or previewing cue is, drawn in its Duration cell: green running,
     /// yellow paused (the Active Cues bar's colours), yellow too while its effects ring on.
     func durationProgress(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
         guard let bar = progressBar(node) else { return nil }
-        return (bar.fraction, store.isLinkDown ? .secondaryLabelColor : bar.colour)
+        return (bar.fraction, barColour(bar.colour))
     }
 
     private func progressBar(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
+        if node.cue.kindType == "group" {
+            guard store.shownTimes[node.id]?.length != nil, let p = store.shownProgress(node.id),
+                let left = p.remaining, p.elapsed + left > 0
+            else { return nil }
+            return (p.elapsed / (p.elapsed + left), runColour(node.id))
+        }
         if store.isRingingOut(node.id) {
             guard let p = tailStand(node), let left = p.remaining, p.elapsed + left > 0 else {
                 return (1, MarkColour.caution)

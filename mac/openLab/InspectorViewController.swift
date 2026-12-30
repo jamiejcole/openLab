@@ -837,7 +837,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 MainActor.assumeIsolated {
                     if let self, let id = self.cue?.id, ids.contains(id) { self.updateTimeLoopsProgress() }
                 }
-            case .waits, .shownTimes, .notices: break
+            case .shownTimes(let ids):
+                MainActor.assumeIsolated {
+                    if let self, self.editCues.contains(where: { ids.contains($0.id) }) { self.render() }
+                }
+            case .waits, .notices: break
             }
         }
         connectionSub = store.$connectionState.sink { [weak self] state in  // willSet: use the emitted value
@@ -1412,7 +1416,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         endBatchControls()
         for f in InspectorField.allCases where force.contains(f) || !isEditing(f) {
             let text = InspectorEdit.display(
-                f, cue: cue, model: model, media: store.mediaDurations[cue.id], find: store.targetByID)
+                f, cue: cue, model: model, media: store.mediaDurations[cue.id], find: store.targetByID,
+                times: store.shownTimes[cue.id])
             if f == .notes {
                 notesView.show(text: text, runs: cue.raw["notes_runs"]?.arrayValue ?? [])
             } else if let tf = field(f) {
@@ -1450,7 +1455,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         continuePopup.isEnabled = !isLocked && cue.cartPosition == nil
         // Auto-follow takes its post-wait from the action's end (core: not used), so it is not editable.
         // Nor is a cart's cue's: nothing follows it.
-        postWaitField.isEnabled = mode != "auto_follow" && cue.cartPosition == nil
+        // A playlist child's is its time to the next one.
+        postWaitField.isEnabled =
+            mode != "auto_follow" && cue.cartPosition == nil && store.shownTimes[cue.id]?.postWait == nil
         renderTriggers(cueForEdit ?? cue)
         flaggedCheck.state = cue.raw["flagged"] == .bool(true) ? .on : .off
         armedCheck.state = cue.raw["armed"] == .bool(false) ? .off : .on

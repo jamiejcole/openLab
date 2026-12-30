@@ -81,10 +81,12 @@ enum InspectorEdit {
     /// stopped (manual p. 186).
     static let durationKinds: Set<String> = ["wait", "fade", "network", "mic"]
 
-    /// The length a cue has at rest (a Fade's or Wait's duration, an Audio or Video cue's file), nil for
-    /// a kind without one. The list's Duration cell and an auto-follow cue's post-wait read it.
-    static func restingDuration(_ cue: Cue, media: CueMediaDuration?) -> Double? {
+    /// The length a cue has at rest (a Fade's or Wait's duration, an Audio or Video cue's file, a group's
+    /// as the engine works it out), nil for a kind without one. The list's Duration cell and an auto-follow
+    /// cue's post-wait read it.
+    static func restingDuration(_ cue: Cue, media: CueMediaDuration?, times: CueShownTimes? = nil) -> Double? {
         switch cue.kindType {
+        case "group": return times?.length
         // Text and hex go out at once, whatever length is kept for an OSC patch.
         case "network" where cue.sends != .osc: return nil
         case "fade", "wait", "network": return cue.raw["kind"]?["duration"]?.doubleValue ?? 0
@@ -126,7 +128,7 @@ enum InspectorEdit {
     /// list's in-place editor).
     static func display(
         _ field: InspectorField, cue: Cue, model: WorkspaceModel, media: CueMediaDuration? = nil,
-        inList: Bool = false, find: ((ModelID) -> Cue?)? = nil
+        inList: Bool = false, find: ((ModelID) -> Cue?)? = nil, times: CueShownTimes? = nil
     ) -> String {
         let find = find ?? { model.targetCue($0) }
         let shown: (Double) -> String = { inList ? CueTime.format($0) : CueTime.precise($0) }
@@ -138,13 +140,19 @@ enum InspectorEdit {
         case .notes: return cue.raw["notes"]?.stringValue ?? ""
         case .preWait: return shown(cue.raw["pre_wait"]?.doubleValue ?? 0)
         case .postWait:
+            // A playlist child's is its time to the next one, as the list's cell reads (not editable).
+            if let join = times?.postWait { return shown(join) }
             // An auto-follow cue goes on when it ends: the post-wait reads its duration, as the list's
             // cell does (the field is not editable then).
-            if cue.raw["continue_mode"]?.stringValue == "auto_follow", let length = restingDuration(cue, media: media) {
+            if cue.raw["continue_mode"]?.stringValue == "auto_follow",
+                let length = restingDuration(cue, media: media, times: times)
+            {
                 return shown(length)
             }
             return shown(cue.postWait)
         case .duration:
+            // A group's is read-only, blank when it has none.
+            if cue.kindType == "group" { return times?.length.map(shown) ?? "" }
             // An Audio cue's length is read-only: what its file gives, as the cue list shows it.
             if cue.kindType == "audio" { return media?.shownDuration.map(shown) ?? "" }
             if cue.kindType == "video" {

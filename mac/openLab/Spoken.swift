@@ -93,7 +93,11 @@ extension CueListViewController {
         if !asTile {
             let mode = cue.raw["continue_mode"]?.stringValue ?? ""
             // An auto-follow and a Wait cue's post-wait column reads the duration, said already.
-            if mode != "auto_follow", cue.kindType != "wait" { time("spoken.postWait", cue.postWait) }
+            if let join = store.shownTimes[node.id]?.postWait {
+                time("spoken.postWait", join)
+            } else if mode != "auto_follow", cue.kindType != "wait" {
+                time("spoken.postWait", cue.postWait)
+            }
             if let mode = CueKindStyle.continueModes[mode] { details.append(loc(mode.labelKey)) }
             var (depth, around) = (0, node.parent)
             while let group = around { (depth, around) = (depth + 1, group.parent) }
