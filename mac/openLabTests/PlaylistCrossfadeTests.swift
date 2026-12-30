@@ -279,6 +279,38 @@ final class PlaylistCrossfadeTests: XCTestCase {
         XCTAssertEqual(crossfade(house).fadeOut.shape.points.count, 1)
     }
 
+    /// A chosen point is let go when its curve takes a shape without points: no boxes, nothing dotted, and
+    /// Delete takes nothing that is not drawn.
+    func testAPointIsLetGoWhenItsShapeHasNone() async throws {
+        try await select([house])
+        panel.onCheck.performClick(nil)
+        try choose(panel.outPopup, loc("fade.shape.custom"))
+        await assertEventually { self.crossfade(self.house).fadeOut.shape.type == "custom" }
+        try drag(from: place(0.3, 0.7), to: [place(0.4, 0.9)])
+        await assertEventually { self.crossfade(self.house).fadeOut.shape.points.count == 1 }
+        XCTAssertFalse(panel.pointTimeField.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(panel.graph.rise.isDotted)
+
+        try choose(panel.outPopup, loc("fade.shape.s_curve"))
+        await assertEventually { self.crossfade(self.house).fadeOut.shape.type == "s_curve" }
+        let window = try XCTUnwrap(wc.window)
+        window.sendEvent(
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: "\u{7F}",
+                    charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51)))
+        XCTAssertTrue(panel.pointTimeField.isHiddenOrHasHiddenAncestor, "no time box")
+        XCTAssertTrue(panel.pointLevelField.isHiddenOrHasHiddenAncestor, "no level box")
+        XCTAssertFalse(panel.graph.rise.isDotted)
+
+        try choose(panel.outPopup, loc("fade.shape.custom"))
+        await assertEventually {
+            self.crossfade(self.house).fadeOut.shape.type == "custom" && self.vc.pendingKinds.isEmpty
+        }
+        XCTAssertEqual(crossfade(house).fadeOut.shape.points.count, 1, "the point is still there")
+    }
+
     /// The same flow's last part: two playlists chosen show what differs as mixed, and a change sets that part
     /// alone on both.
     func testThePlaylistTabEditsSeveralShowsWhatDiffersAndChangesItAlone() async throws {
