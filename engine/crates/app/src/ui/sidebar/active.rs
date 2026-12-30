@@ -162,7 +162,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         (true, Some(length), None) if store.progress.contains_key(&cue.id) => {
             (0.0, 0.0, Some(length))
         }
-        (true, None, _) => (elapsed, 0.0, None),
+        (true, None, _) if waits.pre.is_none() && waits.post.is_none() => (elapsed, 0.0, None),
         _ => (elapsed, into, remaining),
     };
     let held = matches!(run.state, WireCueState::Paused | WireCueState::Stopping);

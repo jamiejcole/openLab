@@ -17948,6 +17948,20 @@ fn active_cues_shows_a_groups_time_as_qlab_does() {
     });
     let times = active_times(&mut s);
     assert_eq!(times.len(), 1, "{times:?}");
+    stop_all(&mut s);
+    run_to(&mut s, "stopped", |s| s.store().progress.is_empty());
+    // Its own pre-wait counts there all the same.
+    prop(&mut s, gl(START_FIRST), CueProperty::PreWait { value: 9.0 });
+    start(&mut s, START_FIRST);
+    s.advance(1.0);
+    run_to(&mut s, "its pre-wait counts", |s| {
+        !s.store().waits.is_empty()
+    });
+    let times = active_times(&mut s);
+    assert!(
+        times.len() == 1 && times[0].contains("  -00:0"),
+        "{times:?}"
+    );
 }
 
 #[test]
