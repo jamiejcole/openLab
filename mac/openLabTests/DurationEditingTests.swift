@@ -1134,7 +1134,9 @@ final class GroupLengthFlowTests: XCTestCase {
         try countDown("postWait")
         await transport(.resume(cue: three))
         try await rig.advance(5)
-        await assertEventually("after the join") { self.post(self.a) == "00:07.00" && self.bar(self.a, "postWait") == nil }
+        await assertEventually("after the join") {
+            self.post(self.a) == "00:07.00" && self.bar(self.a, "postWait") == nil
+        }
         XCTAssertTrue(running(a), "still fading out")
         await assertEventually("B counts its own") { self.bar(self.b, "postWait") != nil }
         XCTAssertEqual(seconds(b, "postWait"), 1, accuracy: 0.2)
