@@ -128,8 +128,8 @@ An edit of an Audio cue's levels (master, output levels and mutes, crosspoints a
 - `CueEngine::live_values` tells what a cue has that is not the model's. One on its way over the edit ramp counts as there, so a step counted from it does not start midway; one a Fade moves, or moved until it was taken over, is told as heard.
 
 ## A playlist's crossfade on a voice (`Action::CrossVoice`)
-The action and its contract with the binary; the cue engine sends none yet.
-- Two gains of the run beside all others, `CrossSide::Rise` and `Fall`, both full until told otherwise, even in amplitude. They multiply, so a cue loaded into its last seconds rises and falls at once. No level, Fade, duck or stop moves them.
+The action and its contract with the binary; when it is sent: `crossfade.md`.
+- Two gains of the run beside all others, `CrossSide::Rise` and `Fall`, both full until told otherwise, even in amplitude. They multiply, so a cue loaded into its last seconds rises and falls at once. No level, Fade, duck or stop moves them. A Video or Text cue's picture has them on its opacity too.
 - A child's start: right after its `StartVoice`, on the same sample, `Rise` to `Silence` over 0 frames, then `Rise` to `Full` over its frames. Its end: `Fall` to `Silence`, dated that long before it.
 - Left in the middle of its rise: `Rise` to `Here` over 0 frames and `Fall` to `Silence` on the same sample: it falls from the level it had.
 - The binary keeps both with the run and carries them over a pause, a resume, a seek, a move, a change of rate or slices: nothing is sent again for those. What is not sent yet is the cue engine's to date anew after a pause, a seek or a change of rate.

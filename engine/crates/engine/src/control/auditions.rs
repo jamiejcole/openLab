@@ -173,6 +173,9 @@ impl DocCx<'_> {
             self.turned(place).picture_action(action, &mut fx);
         }
         for place in Place::AUDITIONS {
+            self.turned(place).cross_pictures();
+        }
+        for place in Place::AUDITIONS {
             self.turned(place).end_pictures(&states);
         }
         self.turned(Place::Nowhere).end_sounds(&states, &mut fx);
@@ -300,6 +303,7 @@ impl DocCx<'_> {
         self.each_audition_place(now, |cx, fx| {
             cx.follow_paces(now, fx);
             cx.follow_sound_clocks(now, fx);
+            cx.cross_pictures();
             cx.tell_effects_not_drawn(fx);
         });
         if self.doc.auditions.take_due_moves(now) {

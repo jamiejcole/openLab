@@ -56,7 +56,8 @@ pub struct CuePicture {
     /// The number of the plan's pass it is in (`PlanPoint::pass`): a new number is a seam.
     pub pass: u64,
     /// Its integrated fades times how far its stop's fade has gone (1 until it stops, then
-    /// down to 0, gone). Drawn times the geometry's opacity.
+    /// down to 0, gone) times what a playlist's crossfade leaves of it. Drawn times the
+    /// geometry's opacity.
     pub opacity: f32,
     /// `position` is already where it is at the refresh its frame is shown at (a picture on the
     /// video clock, its display's next refresh known): it is drawn there, with no frame ahead.
@@ -575,6 +576,8 @@ struct Pic {
     /// The numbers of its effects Fade cues move (VID-10), by effect and the number's key, in
     /// the same way: only ones its `look` has, so no more than its effects have numbers.
     effect_ramps: BTreeMap<(EffectId, &'static str), Vec<PictureRamp>>,
+    /// What a playlist's crossfade leaves of it ([`ToStage::Cross`]), by sample as `ramps`.
+    crosses: Vec<Cross>,
     /// On the video clock while playing (its last play `paced`).
     pace: Option<Pace>,
 }
@@ -583,13 +586,38 @@ struct Pic {
 /// (a lookahead holds one or two; a hostile engine cannot grow the list past this).
 const MAX_RAMPS: usize = 8;
 
+/// What is in force from a sample on, until the next of its list.
+trait Dated {
+    fn at(&self) -> u64;
+}
+
+impl Dated for PictureRamp {
+    fn at(&self) -> u64 {
+        self.at
+    }
+}
+
+/// The rise and the fall of a [`ToStage::Cross`] and the sample they are in force from.
+#[derive(Clone, Debug)]
+struct Cross {
+    at: u64,
+    rise: Box<PictureRamp>,
+    fall: Box<PictureRamp>,
+}
+
+impl Dated for Cross {
+    fn at(&self) -> u64 {
+        self.at
+    }
+}
+
 /// Takes `ramp` into `list` from its sample on: a ramp dated at or after it is replaced, and
 /// ramps the clock (`clock`) has left behind for a later one are dropped.
-fn take_ramp(list: &mut Vec<PictureRamp>, ramp: PictureRamp, clock: u64) {
-    list.retain(|r| r.at < ramp.at);
+fn take_ramp<T: Dated>(list: &mut Vec<T>, ramp: T, clock: u64) {
+    list.retain(|r| r.at() < ramp.at());
     list.push(ramp);
     // The last one started by the clock is in force; those before it are over.
-    let current = list.iter().rposition(|r| r.at <= clock).unwrap_or(0);
+    let current = list.iter().rposition(|r| r.at() <= clock).unwrap_or(0);
     list.drain(..current);
     if list.len() > MAX_RAMPS {
         let over = list.len() - MAX_RAMPS;
@@ -736,6 +764,14 @@ impl Pic {
         self.look = look;
     }
 
+    /// What a playlist's crossfade leaves of it on sample `clock`: all of it where none does.
+    fn crossed(&self, clock: u64) -> f64 {
+        let due = self.crosses.iter().rev().find(|c| c.at <= clock);
+        (due.or(self.crosses.first())).map_or(1.0, |c| {
+            (c.rise.value(clock) * c.fall.value(clock)).clamp(0.0, 1.0)
+        })
+    }
+
     /// What its picture goes through on sample `clock`: the numbers Fade cues move as their
     /// ramps have them, the rest its own.
     fn chain_at(&self, clock: u64) -> Chain {
@@ -871,7 +907,7 @@ impl Pic {
             held: place.held,
             last: place.last,
             pass: place.pass,
-            opacity: stopping * faded,
+            opacity: stopping * faded * self.crossed(clock) as f32,
             geometry: self.geometry_at(clock),
             look: self.chain_at(clock).shed(self.shed),
             guest: self.guest,
@@ -1528,6 +1564,7 @@ impl<P: Platform> Host<P> {
                                     fades: PictureFades::NONE,
                                     ramps: BTreeMap::new(),
                                     effect_ramps: BTreeMap::new(),
+                                    crosses: Vec::new(),
                                     pace: None,
                                 },
                             );
@@ -1660,6 +1697,15 @@ impl<P: Platform> Host<P> {
                 ramp,
             } => match self.pics.get_mut(&picture) {
                 Some(p) => p.effect_ramp((effect, kind, &param), ramp, sample),
+                None => return,
+            },
+            ToStage::Cross {
+                picture,
+                at,
+                rise,
+                fall,
+            } => match self.pics.get_mut(&picture) {
+                Some(p) => take_ramp(&mut p.crosses, Cross { at, rise, fall }, sample),
                 None => return,
             },
             _ => return,
@@ -5876,6 +5922,70 @@ pub(crate) mod tests {
         assert_eq!(drawn(&mut h).geometry.opacity, 0.0, "held at its end");
         // An unknown picture's ramp is ignored.
         send(&mut h, ramp_msg(99, PictureParam::Opacity, 1.0, 0.0, 0, 0));
+    }
+
+    /// A playlist's crossfade multiplies whatever else its opacity does: from before its first play,
+    /// each `cross` from its own sample on, a Fade cue's ramp and a stop beside it.
+    #[test]
+    fn a_crossfade_multiplies_what_else_a_pictures_opacity_does() {
+        let mut h = host(&["D"]);
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        clock(&mut h, 0);
+        load(&mut h, 1, 1);
+        let ramp = |from, to, at, frames| PictureRamp {
+            from,
+            frames,
+            ..PictureRamp::held(to, at)
+        };
+        let cross = |at, rise, fall| ToStage::Cross {
+            picture: 1,
+            at,
+            rise: Box::new(rise),
+            fall: Box::new(fall),
+        };
+        let full = PictureRamp::held(1.0, 0);
+        send(
+            &mut h,
+            cross(1000, ramp(0.0, 1.0, 1000, 2000), full.clone()),
+        );
+        play(&mut h, 1, 1000);
+        send(
+            &mut h,
+            ramp_msg(1, PictureParam::Opacity, 1.0, 0.0, 1000, 4000),
+        );
+        let opacity = |h: &mut Host<Fake>, at| {
+            clock(h, at);
+            let d = drawn(h, 1)[0];
+            (d.opacity, d.geometry.opacity)
+        };
+        assert_eq!(opacity(&mut h, 1000), (0.0, 1.0), "its first frame");
+        assert_eq!(opacity(&mut h, 2000), (0.5, 0.75));
+        // Cut short and falling from sample 2500: until then it rises on.
+        let held = PictureRamp::held(0.75, 2500);
+        send(&mut h, cross(2500, held, ramp(1.0, 0.0, 2500, 1000)));
+        assert_eq!(opacity(&mut h, 2400).0, 0.7);
+        assert_eq!(opacity(&mut h, 3000).0, 0.375);
+        // Its stop fades what is left, and it goes with that.
+        send(
+            &mut h,
+            ToStage::Stop {
+                picture: 1,
+                at: 3000,
+                fade: 1000,
+                cut: None,
+            },
+        );
+        assert_eq!(opacity(&mut h, 3250), (0.75 * 0.25 * 0.75, 0.4375));
+        clock(&mut h, 4000);
+        h.redraw(&mut Vec::new());
+        assert!(!h.playing());
+        // One of an unknown picture is ignored; a burst dated ahead keeps a bounded list.
+        send(&mut h, cross(0, full.clone(), full.clone()));
+        load(&mut h, 1, 1);
+        for n in 0..100 {
+            send(&mut h, cross(10_000 + n, full.clone(), full.clone()));
+        }
+        assert_eq!(h.pics[&1].crosses.len(), MAX_RAMPS);
     }
 
     /// A later ramp dated ahead of the clock (a takeover inside the lookahead) leaves the one in

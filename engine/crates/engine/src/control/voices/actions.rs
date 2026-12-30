@@ -1776,7 +1776,7 @@ impl Voices {
             _ => at,
         };
         if let Some(cross) = self.crosses.get_mut(&run) {
-            cross.later(at.saturating_sub(env.soonest(asked)));
+            cross.resumed_on(at);
         }
         r.resumed_at = Some(at);
         r.frozen = None;

@@ -8,9 +8,18 @@
 //!
 //! Kept as the mixer moves them: on the master clock, standing still in a pause.
 
-use openlab_core::{CrossSide, CrossTo};
+use openlab_core::stage_link::ToStage;
+use openlab_core::{CrossSide, CrossTo, PictureRamp};
 
 use super::*;
+
+/// One of the two gains.
+#[derive(Clone, Debug)]
+struct Side {
+    track: Track,
+    /// The curve `track` moves on, as a picture is told it.
+    curve: RampCurve,
+}
 
 /// The two gains of one run.
 #[derive(Clone, Debug)]
@@ -20,30 +29,36 @@ pub(super) struct Cross {
     since: SampleTime,
     /// Where a pause holds them.
     frozen: Option<SampleTime>,
-    rise: Track,
-    fall: Track,
+    /// The sample from which the two tracks say what the gains are; before it, what they said then.
+    stands: SampleTime,
+    rise: Side,
+    fall: Side,
 }
 
 impl Cross {
     fn new(cue: CueId, since: SampleTime, frozen: Option<SampleTime>) -> Self {
-        let full = |target| Track {
-            target,
-            from: 1.0,
-            to: 1.0,
-            start: since,
-            fade: Fade::NONE,
-            shape: None,
+        let full = |target| Side {
+            track: Track {
+                target,
+                from: 1.0,
+                to: 1.0,
+                start: since,
+                fade: Fade::NONE,
+                shape: None,
+            },
+            curve: RampCurve::LINEAR,
         };
         Self {
             cue,
             since,
             frozen,
+            stands: since,
             rise: full(GainTarget::PlaylistRise),
             fall: full(GainTarget::PlaylistFall),
         }
     }
 
-    fn side(&mut self, side: CrossSide) -> &mut Track {
+    fn side(&mut self, side: CrossSide) -> &mut Side {
         match side {
             CrossSide::Rise => &mut self.rise,
             CrossSide::Fall => &mut self.fall,
@@ -58,8 +73,13 @@ impl Cross {
         (at, frames): (SampleTime, SampleTime),
         curve: &RampCurve,
     ) {
-        let clock = self.clock(at);
-        let track = self.side(side);
+        let (clock, stands) = (self.clock(at), self.stands);
+        let of = self.side(side);
+        of.curve = curve.clone();
+        let track = &mut of.track;
+        // One that stands still until then is told from before it.
+        let moved =
+            track.from != track.to && track.start.saturating_add(track.fade.frames) > stands;
         track.from = track.value(clock);
         (track.to, track.fade, track.shape) = match to {
             CrossTo::Here => (track.from, Fade::NONE, None),
@@ -70,6 +90,9 @@ impl Cross {
             }
         };
         track.start = at;
+        if moved {
+            self.stands = stands.max(at);
+        }
     }
 
     /// How far the gains have come on sample `at`.
@@ -82,24 +105,53 @@ impl Cross {
     }
 
     /// Goes on from its pause on sample `at`: a move under way as much later, one dated in the pause
-    /// from here, as the mixer has it.
+    /// from here, as the mixer has it. Not before the pause, which may still be ahead.
     fn resume(&mut self, at: SampleTime) {
         let Some(held) = self.frozen.take() else {
+            self.stands = self.stands.max(at);
             return;
         };
-        for track in [&mut self.rise, &mut self.fall] {
-            if track.start <= held {
-                track.start = track.start.saturating_add(at.saturating_sub(held));
+        self.stands = held;
+        self.resumed_on(at);
+    }
+
+    /// Resumed on sample `at`, if that is later than [`Self::resume`] was told.
+    pub(super) fn resumed_on(&mut self, at: SampleTime) {
+        let was = self.stands;
+        self.stands = was.max(at);
+        for track in [&mut self.rise.track, &mut self.fall.track] {
+            track.start = if track.start <= was {
+                track.start.saturating_add(self.stands - was)
             } else {
-                track.start = track.start.max(at);
-            }
+                track.start.max(self.stands)
+            };
         }
     }
 
-    /// Resumed `by` samples later than [`Self::resume`] was told.
-    pub(super) fn later(&mut self, by: SampleTime) {
-        for track in [&mut self.rise, &mut self.fall] {
-            track.start = track.start.saturating_add(by);
+    /// What a stage host is told of them for `picture`, in place of all it was told from then on.
+    fn drawn(&self, picture: u64) -> ToStage {
+        let at = self.frozen.unwrap_or(self.stands);
+        let side = |of: &Side| {
+            let t = &of.track;
+            let gain = |v: f32| f64::from(v.clamp(0.0, 1.0));
+            match self.frozen {
+                Some(held) => PictureRamp::held(gain(t.value(held)), held),
+                None => PictureRamp {
+                    from: gain(t.from),
+                    to: gain(t.to),
+                    at: t.start,
+                    frames: t.fade.frames,
+                    curve: of.curve.clone(),
+                    turn: None,
+                    path: None,
+                },
+            }
+        };
+        ToStage::Cross {
+            picture,
+            at,
+            rise: Box::new(side(&self.rise)),
+            fall: Box::new(side(&self.fall)),
         }
     }
 
@@ -108,7 +160,8 @@ impl Cross {
     /// along the whole curve, as a Fade cue's is on a voice that takes over.
     fn given(&mut self, side: CrossSide, at: SampleTime) -> Vec<(SampleTime, Queued)> {
         let clock = self.clock(at);
-        let track = self.side(side);
+        let playing = self.frozen.is_none();
+        let track = &mut self.side(side).track;
         let ramp = |to, fade, shape| Queued::Ramp {
             target: track.target,
             gain: to,
@@ -126,6 +179,9 @@ impl Cross {
             track.start = clock;
             track.fade = Fade::new(end - clock, track.fade.curve);
             out.push((at, ramp(track.to, track.fade, track.shape.clone())));
+            if playing {
+                self.stands = self.stands.max(at);
+            }
         }
         out
     }
@@ -135,7 +191,7 @@ impl Cross {
         let clock = self.clock(at);
         let mut out = Vec::new();
         for side in [CrossSide::Rise, CrossSide::Fall] {
-            let track = self.side(side);
+            let track = &self.side(side).track;
             if track.to != 1.0 || track.value(clock) != 1.0 {
                 out.append(&mut self.given(side, at));
             }
@@ -215,7 +271,7 @@ impl Voices {
         let Some(cross) = self.crosses.get_mut(&run).filter(|_| !heard.is_empty()) else {
             return;
         };
-        let track = cross.side(side);
+        let track = &cross.side(side).track;
         let moves = if on == at {
             let whole = Queued::Ramp {
                 target: track.target,
@@ -232,6 +288,23 @@ impl Voices {
             let sent = moves.iter().cloned();
             fx.commands
                 .extend(sent.map(|(at, cmd)| (at, queued(voice, cmd))));
+        }
+    }
+
+    pub fn has_crosses(&self) -> bool {
+        !self.crosses.is_empty()
+    }
+
+    /// What the stage host is told of the gains of run `run`, whose picture is `picture`; `None`: no
+    /// playlist moves them.
+    pub fn picture_cross(&self, run: RunId, picture: u64) -> Option<ToStage> {
+        Some(self.crosses.get(&run)?.drawn(picture))
+    }
+
+    /// The picture of run `run` is held on sample `at`, and its gains with it.
+    pub fn hold_cross(&mut self, run: RunId, at: SampleTime) {
+        if let Some(cross) = self.crosses.get_mut(&run) {
+            cross.pause(at);
         }
     }
 

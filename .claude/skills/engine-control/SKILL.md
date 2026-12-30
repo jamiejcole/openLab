@@ -190,7 +190,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `ResumeVoice { run, paused, at }` | mixer resume re-keys the voice to a fresh id for the fresh run |
 | `Ramp` | mixer `Ramp`, or one `RampSet` for a run of ramps of one voice with the same date and fade; no gangs (Fade and level-edit values are already per output). Fade cues and level edits on a playing cue are carried out alike. Of an effect's value: steps to its chain (reference `effects`) |
 | `DuckVoice` | mixer `Ramp { target: DuckCap }` (its `cap`) then `Ramp { target: Duck }`, both over its frames (0: the de-zipper, or at once on the start sample); the duck stage moves evenly in dB |
-| `CrossVoice { side, to, frames, curve }` | mixer ramp of `PlaylistRise` or `PlaylistFall`; kept with the run (`voices/playlist.rs`, below) |
+| `CrossVoice { side, to, frames, curve }` | mixer ramp of `PlaylistRise` or `PlaylistFall`; kept with the run (`voices/playlist.rs`, below); its picture gets the same as `cross` (skill `video`) |
 | `DevampVoice { stop }` | mixer `Devamp`. A pending devamp is re-sent for the fresh run after a resume; a native pause keeps the first and answers `DevampScheduled` tagged with the fresh run, not `DevampIgnored` |
 | `PreviewStart` / `PreviewStop` | as start (offset 0, never a primed stream) / stop, on the cue's own patch |
 | `SetArmed` | applied to the model through its guard (engine told) before the engine's next call, then `model_changed` with each changed cue; not an undo step; honoured for the rest of that call |

@@ -381,6 +381,8 @@ impl DocCx<'_> {
                 self.picture_action(action, &mut fx);
             }
         }
+        // Before the plays, so none is seen at full level ahead of its rise.
+        self.cross_pictures();
         // A picture or sound whose cue's action is over in this call ends with the others its
         // stops took: held with the call's sequence, if it starts pictures.
         self.end_pictures(actions);

@@ -42,3 +42,4 @@
 {"type":"shed_effects","picture":3}
 {"type":"monitor_rate","slow":true}
 {"type":"monitor_rate","slow":"often"}
+{"type":"cross","picture":1,"at":48000,"rise":{"from":0.0,"to":1.0,"at":48000,"frames":48000,"curve":"s_curve"},"fall":{"from":1.0,"to":1.0,"at":48000,"frames":0,"curve":"linear"}}
