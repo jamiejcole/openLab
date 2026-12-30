@@ -2244,6 +2244,33 @@
                 "loop": true,
                 "shuffle": false
               },
+              "crossfade": {
+                "on": true,
+                "duration": 3.0,
+                "fade_out": {
+                  "shape": {
+                    "type": "linear",
+                    "parameter": 1.0,
+                    "points": []
+                  },
+                  "start": 0.25,
+                  "end": 1.0
+                },
+                "fade_in": {
+                  "shape": {
+                    "type": "custom",
+                    "parameter": 1.0,
+                    "points": [
+                      {
+                        "t": 0.5,
+                        "v": 0.75
+                      }
+                    ]
+                  },
+                  "start": 0.0,
+                  "end": 1.0
+                }
+              },
               "children": [
                 {
                   "id": "00000000-0000-0000-0000-000000000015",

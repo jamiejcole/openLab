@@ -190,11 +190,19 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `ResumeVoice { run, paused, at }` | mixer resume re-keys the voice to a fresh id for the fresh run |
 | `Ramp` | mixer `Ramp`, or one `RampSet` for a run of ramps of one voice with the same date and fade; no gangs (Fade and level-edit values are already per output). Fade cues and level edits on a playing cue are carried out alike. Of an effect's value: steps to its chain (reference `effects`) |
 | `DuckVoice` | mixer `Ramp { target: DuckCap }` (its `cap`) then `Ramp { target: Duck }`, both over its frames (0: the de-zipper, or at once on the start sample); the duck stage moves evenly in dB |
+| `CrossVoice { side, to, frames, curve }` | mixer ramp of `PlaylistRise` or `PlaylistFall`; kept with the run (`voices/playlist.rs`, below); its picture gets the same as `cross` (skill `video`) |
 | `DevampVoice { stop }` | mixer `Devamp`. A pending devamp is re-sent for the fresh run after a resume; a native pause keeps the first and answers `DevampScheduled` tagged with the fresh run, not `DevampIgnored` |
 | `PreviewStart` / `PreviewStop` | as start (offset 0, never a primed stream) / stop, on the cue's own patch |
 | `SetArmed` | applied to the model through its guard (engine told) before the engine's next call, then `model_changed` with each changed cue; not an undo step; honoured for the rest of that call |
 | `SetListArmed` | the same for a list's or cart's `settings.armed`; the `model_changed` carries the list. The cue engine is told that no cue changed, so nothing is rebuilt |
 | `SendNetwork` | to the destination's worker (never control-thread I/O, never audio thread); a failure is a warning, not feedback; names are looked up off-thread; the destination is never probed. See skill `osc` |
+
+**A playlist's rise and fall** (`voices/playlist.rs`, `Voices::crosses`)
+- Kept by run, not by voice, as the mixer moves them: on the master clock, standing still in a pause. `follow_cross` keeps them up before each action, for pictures' runs too, so a run told of its rise before it has a voice (its file is read, its picture opens) has it.
+- **Every voice that starts is given them** (`given_at_start`, in `try_start`, the one place voices enter the mixer): a seek, a move to another device, edited slices, an edited, live or gliding rate, a late start. It joins where the clock is and ends on the planned sample. Without them it would come in at full level, so no other way into the mixer may be added.
+- In the middle of a curve the rest is one ramp on the whole curve over the frames left, as for a Fade cue's.
+- Never put in a waiting voice's `queue`, which would play them twice; the voice it replaces is sent them meanwhile (`Voices::cross`). One dated in the past joins where the clock is.
+- A run's are dropped once it has no voice and the cue engine no action of it (`end_crosses`). Auditions have their own table's.
 
 **Audition (PB-09).** `control/auditions.rs`; the cue engine's side is skill `cue-engine`, reference `audition.md`. Pictures and the windows: `control/audition_pictures.rs`, skill `video`, reference `auditions.md`.
 - **A table of their own.** The auditions' voices are in `Doc::auditions`, a second `Voices` (`for_auditions`), so nothing done to the show's voices, primes, seek gates or picture sequences finds one.
@@ -303,7 +311,9 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 - A cue's `meters` entry has one peak per output of its patch (`Engine::cue_outputs` is only the read stride); a patch's output meters come from its device's mixer, one per mapped channel.
 
 ## Priming and preload
-- After every playhead change, model change, probe answer, landed preload and freed show voice, the loop keeps primed (stream prepared and filling): the next `PRIME_CUES` from each playhead, their targets (a group primes its audio cues), every cue whose hotkey trigger is on (`Triggers::active_hotkey`), then every cue of every cart (no playhead comes near a tile, and last so the cap cuts these first); only armed Audio cues with media and no run, at most `MAX_PRIMES`.
+- After every playhead change, model change, probe answer, landed preload and freed show voice, the loop keeps primed (stream prepared and filling): the next `PRIME_CUES` from each playhead, their targets (a group primes its audio cues), the next child of every running playlist (below), every cue whose hotkey trigger is on (`Triggers::active_hotkey`), then every cue of every cart; only armed Audio cues with media and no run, at most `MAX_PRIMES`.
+- The carts' cues are last, so the cap cuts them first: no playhead comes near a tile.
+- That child is the mark the lists show (`CueEngine::playlist_marks`; a change of it dirties the primes), so a playlist goes on without a cold start far from any playhead (`Wanted::add_playlists`): of a playlist in it its next, of another group all. After the standby cues and their targets, which it never pushes out.
 - A target there is what the cue acts on now (`CueEngine::acts_on`: a Target cue's temporary target, else its own); a change of temporary targets (`temp_target_changes`: a Target cue ran, a reset or Reset All dropped one) dirties the primes, so GO never finds the old target primed and the new one cold.
   - Video cues with a file and a patch for their sound are primed too (the stream of the audio track they play); one whose file is known to have no sound is left out of the set.
   - The same pass opens the pictures of the first Video cues near the playheads on the stage host (`prime_pictures`, a set of its own: any Video cue with a file and a stage; skill `video`).

@@ -173,12 +173,16 @@ impl DocCx<'_> {
             self.turned(place).picture_action(action, &mut fx);
         }
         for place in Place::AUDITIONS {
+            self.turned(place).cross_pictures();
+        }
+        for place in Place::AUDITIONS {
             self.turned(place).end_pictures(&states);
         }
         self.turned(Place::Nowhere).end_sounds(&states, &mut fx);
         for place in Place::AUDITIONS {
             self.turned(place).end_sequence(&mut fx);
         }
+        self.doc.auditions.end_crosses(self.doc.model.engine());
         self.eng.auditions.insert(doc, self.audition_count());
         let mut feedback = self.after_auditions(fx, now);
         feedback.append(&mut refused);
@@ -299,6 +303,7 @@ impl DocCx<'_> {
         self.each_audition_place(now, |cx, fx| {
             cx.follow_paces(now, fx);
             cx.follow_sound_clocks(now, fx);
+            cx.cross_pictures();
             cx.tell_effects_not_drawn(fx);
         });
         if self.doc.auditions.take_due_moves(now) {
@@ -578,6 +583,7 @@ fn voice_run(action: &Action) -> Option<(CueId, RunId)> {
         | Action::Ramp { cue, run, .. }
         | Action::Picture { cue, run, .. }
         | Action::DuckVoice { cue, run, .. }
+        | Action::CrossVoice { cue, run, .. }
         | Action::SetEffects { cue, run, .. }
         | Action::SwitchEffect { cue, run, .. }
         | Action::DevampVoice { cue, run, .. }

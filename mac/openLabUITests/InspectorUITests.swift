@@ -35,6 +35,8 @@ final class InspectorUITests: XCTestCase {
         let loop = app.checkBoxes["inspector-group-loop"]
         XCTAssertFalse(loop.exists, "loop is for playlists, shown only for one")
         playlist.click()
+        // Its title is the mode button's too.
+        app.descendants(matching: .any)["inspector-tab-playlist"].click()
         XCTAssertTrue(loop.waitForExistence(timeout: 5))
         loop.click()
         XCTAssertTrue(waitFor("value == 1", loop))

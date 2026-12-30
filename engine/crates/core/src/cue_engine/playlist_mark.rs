@@ -248,17 +248,19 @@ impl CueEngine {
         let CueKind::Group {
             mode: GroupMode::Playlist { loop_, shuffle },
             children,
+            ..
         } = &group.kind
         else {
             return None;
         };
+        let overlap = self.crossfade_in(group).map(|s| s.frames);
         // One pass over `kids` as `playlist_next` makes it: the child that plays, else whether a
         // child started a run in it. The runs it ends join `ended`, idle when it meets them again,
         // as is the child playing now (it has ended by the time the playlist moves on).
         let pass = |kids: &[Cue], ended: &mut Vec<CueId>| {
             let mut started = false;
             for c in kids {
-                match self.child_meets(c, ended.contains(&c.id), now, ws) {
+                match self.child_meets(c, (ended.contains(&c.id), overlap.is_some()), now, ws) {
                     Meet::Plays => return (Some(c.id), started),
                     Meet::Passed {
                         started: s,
@@ -293,7 +295,7 @@ impl CueEngine {
         let ordered = |order: &[CueId], from: usize| {
             (order.iter().skip(from))
                 .filter_map(|id| children.get(self.position_in(children, *id)?))
-                .find(|c| self.child_meets(c, false, now, ws) == Meet::Plays)
+                .find(|c| self.child_meets(c, (false, overlap.is_some()), now, ws) == Meet::Plays)
                 .map(|c| c.id)
         };
         // A disarmed group keeps only its timing: its start plays no child.
@@ -309,7 +311,7 @@ impl CueEngine {
                 return None;
             }
             let order = if *shuffle { order } else { &[] };
-            match self.child_at(children, *loop_, order, offset, cx) {
+            match self.child_at(children, (*loop_, overlap), order, offset, cx) {
                 Some(a) if *shuffle => ordered(order, a.place),
                 Some(a) => walk(a.place, None, false),
                 None => first(),
@@ -317,7 +319,9 @@ impl CueEngine {
         };
         let run = match self.slots.get(&group.id) {
             // Loaded to a time at or past its span, its start plays no child either.
-            Some(Slot::Loaded(l)) if self.playlist_spent(children, *loop_, l.action_offset, cx) => {
+            Some(Slot::Loaded(l))
+                if self.playlist_spent(children, (*loop_, overlap), l.action_offset, cx) =>
+            {
                 return None;
             }
             Some(Slot::Loaded(l)) => return from(l.action_offset, l.aim.as_deref()),
@@ -327,7 +331,7 @@ impl CueEngine {
         let Some(g) = &run.group else {
             return first();
         };
-        if g.stopping || g.devamp.is_some() || g.halt.is_some() {
+        if g.stopping || g.devamp.is_some() || g.halt.is_some() || g.cut_short {
             return None;
         }
         match run.phase {
@@ -367,6 +371,7 @@ impl CueEngine {
         let CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
+            ..
         } = &group.kind
         else {
             return false;
@@ -383,6 +388,15 @@ impl CueEngine {
         }
         let Some(p) = &g.playlist else { return false };
         let current = p.current.map(|(c, _)| c);
+        let crossfades = self.crossfade_in(group).is_some();
+        // It falls first, and so do those that do already.
+        if crossfades
+            && run.paused_at.is_none()
+            && (current.is_some_and(|c| self.can_fall(c))
+                || (self.slots.has_child(group.id, current.as_slice())))
+        {
+            return false;
+        }
         // The pass as it goes on: each child's place in it, and where the current one stands.
         let (pass, here): (Vec<&Cue>, usize) = if p.order.is_empty() {
             let here = current.and_then(|c| self.position_in(children, c));
@@ -412,15 +426,16 @@ impl CueEngine {
         };
         // The current child is stopped first.
         let mut over: Vec<CueId> = current.into_iter().collect();
-        let mut holds = |c: &Cue| match self.child_meets(c, over.contains(&c.id), now, ws) {
-            Meet::Plays => true,
-            Meet::Passed { started, ended } => {
-                if ended {
-                    over.push(c.id);
+        let mut holds =
+            |c: &Cue| match self.child_meets(c, (over.contains(&c.id), crossfades), now, ws) {
+                Meet::Plays => true,
+                Meet::Passed { started, ended } => {
+                    if ended {
+                        over.push(c.id);
+                    }
+                    started
                 }
-                started
-            }
-        };
+            };
         let goes_on =
             pass.iter().skip(from).any(|c| holds(c)) || (*loop_ && children.iter().any(&mut holds));
         !goes_on && run.post_wait.is_none() && !self.slots.has_child(group.id, &over)
@@ -430,10 +445,22 @@ impl CueEngine {
     /// (`idle`: as if it had none). One left as it is is taken as the child playing if it is a
     /// run (a broken one, or one fading out in a panic); a trigger that ends the run passes it
     /// and leaves it idle; a new run of a cue with static problems only keeps its timing (C-G3),
-    /// so it is passed though it started.
-    fn child_meets(&self, c: &Cue, idle: bool, now: SampleTime, ws: &Workspace) -> Meet {
+    /// so it is passed though it started. In a playlist that crossfades (`crossfades`) that one is
+    /// passed over with no run, and a disarmed one with it, and one that falls is started again.
+    fn child_meets(
+        &self,
+        c: &Cue,
+        (idle, crossfades): (bool, bool),
+        now: SampleTime,
+        ws: &Workspace,
+    ) -> Meet {
         let fresh = || {
-            if !self.is_skipped(c) && !self.has_problems(c.id) {
+            if crossfades && (!self.is_armed(c) || self.has_problems(c.id)) {
+                Meet::Passed {
+                    started: false,
+                    ended: false,
+                }
+            } else if !self.is_skipped(c) && !self.has_problems(c.id) {
                 Meet::Plays
             } else {
                 Meet::Passed {
@@ -442,7 +469,7 @@ impl CueEngine {
                 }
             }
         };
-        if idle {
+        if idle || self.is_leaving(c.id) {
             return fresh();
         }
         match self.start_path(c) {

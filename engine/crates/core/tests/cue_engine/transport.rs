@@ -10,7 +10,14 @@ use openlab_core::*;
 use ContinueMode::{AutoContinue as AC, DoNotContinue as DNC};
 
 fn grp(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 fn master_fade(n: u128, target: u128, seconds: f64, db: f64) -> Cue {

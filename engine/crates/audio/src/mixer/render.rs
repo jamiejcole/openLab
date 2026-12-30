@@ -399,9 +399,9 @@ fn render_voice(
         return;
     };
 
-    // Voice gain: master × duck × stop fade × integrated fade envelope. Multiplying by an exact
-    // 1.0 is an identity, so skipping it keeps output independent of block segmentation, and a
-    // voice nothing ducks pays nothing for the duck stage.
+    // Voice gain: master × duck × a playlist's rise and fall × stop fade × integrated fade envelope.
+    // Multiplying by an exact 1.0 is an identity, so skipping it keeps output independent of block
+    // segmentation, and a voice nothing ducks or blends pays nothing for those stages.
     let shapes = &mut s.shapes;
     v.master.fill_own(vg, shapes, &v.fade_shapes);
     if v.duck.is_ramping() || v.duck.current() != 1.0 {
@@ -425,6 +425,7 @@ fn render_voice(
     } else if v.duck_cap.is_ramping() {
         v.duck_cap.advance(len);
     }
+    v.blend_in_playlist(vg, tmp, shapes);
     if v.stop.is_ramping() || v.stop.current() != 1.0 {
         v.stop.fill(tmp, shapes);
         vg.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
@@ -774,7 +775,7 @@ fn render_tail(
     // A hush falls on while the voice is paused; every other gain stands still.
     let falls = v.hush == Hush::All && v.stop.is_ramping();
     let stop = if falls { 1.0 } else { v.stop.current() };
-    let g = ducked * stop * v.trim.current();
+    let g = ducked * v.playlist_now(&mut s.shapes) * stop * v.trim.current();
     if v.fx.active() {
         return render_echoes(v, p, n, got, len, t0, g, block, bus, s, outbox);
     }

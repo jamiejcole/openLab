@@ -377,6 +377,7 @@ fn a_group_child_moved_while_its_group_runs_leaves_its_sibling_alone() {
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: openlab_core::GroupMode::Timeline,
             children: vec![audio(1, &a, 0), audio(2, &b, 1)],
         },

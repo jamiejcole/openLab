@@ -367,6 +367,7 @@ fn a_long_show_leaves_no_voice_or_stream_behind() {
     cues.push(cue(
         100,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: true,
                 shuffle: true,
@@ -652,6 +653,7 @@ fn a_batch_panicking_a_group_and_its_child_fades_the_child() {
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![audio(1, &long, 0)],
         },
@@ -805,7 +807,11 @@ fn a_ringing_child_holds_up_neither_a_group_nor_a_playlist() {
 }
 
 fn group_kind(mode: GroupMode, children: Vec<openlab_core::Cue>) -> CueKind {
-    CueKind::Group { mode, children }
+    CueKind::Group {
+        crossfade: Default::default(),
+        mode,
+        children,
+    }
 }
 
 /// #786, flow 4: Stop ends the cue and its time, its echoes die away while its row says so, and a
@@ -1532,6 +1538,7 @@ fn a_group_of_more_cues_than_a_wake_follows_with_no_stream_left_ends() {
     let mut group = cue(
         10_000,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children,
         },

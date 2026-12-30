@@ -14,8 +14,8 @@ use crate::picture::BlendMode;
 use crate::playback_rate::{FadeRate, hold_rate};
 use crate::tree::{CuePath, cue_at, cue_at_mut, find_path, find_paths};
 use crate::validate::{
-    IssueKind, MAX_NETWORK_ADDRESS_BYTES, MAX_NETWORK_ARGS, MAX_NETWORK_STRING_BYTES,
-    subtree_issues,
+    IssueKind, MAX_NETWORK_ADDRESS_BYTES, MAX_NETWORK_ARGS, MAX_NETWORK_STRING_BYTES, Severity,
+    ValidationIssue, subtree_issues,
 };
 
 use super::{Command, CommandError, CueProperty, Inverse, edited_effects, no_change, refuse};
@@ -80,6 +80,12 @@ impl CueProperty {
             }
             Self::GroupMode { .. } => match &cue.kind {
                 CueKind::Group { mode, .. } => Self::GroupMode { value: *mode },
+                _ => return None,
+            },
+            Self::Crossfade { .. } => match &cue.kind {
+                CueKind::Group { crossfade, .. } => Self::Crossfade {
+                    value: (**crossfade).clone(),
+                },
                 _ => return None,
             },
             Self::Kind { .. } | Self::KindFields { .. } => Self::Kind {
@@ -190,6 +196,10 @@ impl CueProperty {
             Self::Target { value } => return cue.kind.set_target(*value),
             Self::GroupMode { value } => match &mut cue.kind {
                 CueKind::Group { mode, .. } => *mode = *value,
+                _ => return false,
+            },
+            Self::Crossfade { value } => match &mut cue.kind {
+                CueKind::Group { crossfade, .. } => (**crossfade).clone_from(value),
                 _ => return false,
             },
             Self::Kind { value } => cue.kind = value.clone(),
@@ -570,6 +580,17 @@ pub(super) fn set_property_at(
     let old = property
         .current(cue)
         .ok_or(CommandError::PropertyNotApplicable(id))?;
+    // Judged by itself: a probe of a group would copy and judge everything in it.
+    if let CueProperty::Crossfade { value } = &property {
+        let issues = (value.clone().repair().into_iter())
+            .map(|field| ValidationIssue {
+                severity: Severity::Warning,
+                cue_id: Some(id),
+                kind: IssueKind::InvalidValue { field },
+            })
+            .collect();
+        refuse(issues)?;
+    }
 
     // The new value has to be valid by itself. Judging it inside the cue would excuse a bad
     // value whenever the cue already had a problem in the same field.

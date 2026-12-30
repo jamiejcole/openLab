@@ -1,0 +1,21 @@
+{
+  "about": "The Playlist tab in the light appearance: off, on, with a point chosen, popped out in Show Mode.",
+  "show": "Playlist",
+  "media": {"media/a.wav": 10, "media/b.wav": 10, "media/c.wav": 10, "media/short.wav": 1},
+  "window": {"width": 1400, "height": 900},
+  "appearance": "light",
+  "steps": [
+    {"select": "1"},
+    {"tab": "playlist"},
+    {"shot": "off"},
+    {"click": "playlist-crossfade"},
+    {"choose": "playlist-crossfade-out", "item": "Custom"},
+    {"click": "playlist-crossfade-graph", "at": [0.4, 0.4]},
+    {"shot": "point-chosen"},
+    {"focus": "inspector-window"},
+    {"focus": "workspace"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"focus": "inspector-window"},
+    {"shot": "show-mode"}
+  ]
+}

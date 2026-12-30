@@ -80,6 +80,7 @@ fn timed_show() -> OfflineShow {
         cue(
             3,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: openlab_core::GroupMode::Timeline,
                 children: vec![],
             },
@@ -521,6 +522,7 @@ fn a_cue_without_a_voice_loaded_to_a_time_reports_where_it_stands() {
         cue(
             3,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: openlab_core::GroupMode::Timeline,
                 children: vec![],
             },
@@ -559,6 +561,7 @@ fn sequence_span_answers_the_length_of_the_cues_sequence() {
         cue(
             3,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: openlab_core::GroupMode::Timeline,
                 children: vec![],
             },

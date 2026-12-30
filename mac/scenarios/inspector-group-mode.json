@@ -1,5 +1,5 @@
 {
-  "about": "A Group's Mode tab: one choice per mode with a line saying what it does; the playlist's loop and shuffle only when it is a playlist.",
+  "about": "A Group's Mode tab: one choice per mode with a line saying what it does; a playlist's loop and shuffle are on its Playlist tab.",
   "show": "cue-kind-icons/cue-kind-icons.openlab",
   "window": {"width": 1400, "height": 900},
   "steps": [

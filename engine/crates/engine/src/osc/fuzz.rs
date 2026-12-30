@@ -51,6 +51,7 @@ impl OscShow for FuzzShow {
         let value = match to {
             Setting::Db(db) => db,
             Setting::On(on) => f64::from(u8::from(on)),
+            Setting::Seconds(time) => time,
         };
         Some(CueProperty::PreWait { value })
     }

@@ -160,7 +160,7 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
   - A voice paused on its start sample (nothing heard) gets no tail and no fade-in; it plays as if started on R.
   - A resume during the tail (R < P+D) crossfades: the rest of the tail keeps playing while frame P fades in, so for a few ms two nearby stretches overlap.
   - The resume copies the rest of the tail into the voice's kept-tail buffer (`xbuf`, D frames per channel) at the declick gain and integrated fade envelope its own frames have.
-  - From then on the kept tail is added to the voice's input one frame per sample and shares only the gains that move and the trims (master, duck, stop fade, Trim, each input level `Input(i)`, cue outputs, each output trim `CueOutputTrim(o)`, crosspoints). On those samples the voice's own envelope multiplies its input instead of its gain.
+  - From then on the kept tail is added to the voice's input one frame per sample and shares only the gains that move and the trims (master, duck, a playlist's rise and fall, stop fade, Trim, each input level `Input(i)`, cue outputs, each output trim `CueOutputTrim(o)`, crosspoints). On those samples the voice's own envelope multiplies its input instead of its gain.
   - Any number of pauses and resumes inside one tail: each resume adds the tail it cuts short to the kept-tail buffer, and a pause leaves the buffer playing (at the frozen gains) beside its new tail. No tail is ever cut, so the output steps by no more than the declick slopes of the tails sounding together (tested on a steady signal: one slope, 1/D, for a single tail).
   - Pause and resume on the same sample before any tail played change nothing audible.
   - Still a cut, by design: a `StopVoice` without a fade on a playing voice, kept tails included.
@@ -179,7 +179,7 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 
 ## Voices with effects (`mixer/inserts.rs`)
 A voice carries at most one chain (`effects/`, below). Tests: `tests/mixer.rs` from "Effects on voices", `tests/pause.rs` (echoes), `mixer/faults.rs`, `tests/cpu_budget.rs`.
-- **Place:** source, integrated fades, hand-over crossfade, declicks, release fade → chain → input levels, crosspoints, outputs, master, duck, stop fade, trim. So a file's own fade-out leaves the tail alone, and a Fade cue, a level edit or a Panic moves the tail with the voice.
+- **Place:** source, integrated fades, hand-over crossfade, declicks, release fade → chain → input levels, crosspoints, outputs, master, duck, a playlist's rise and fall, stop fade, trim. So a file's own fade-out leaves the tail alone, and a Fade cue, a level edit or a Panic moves the tail with the voice.
 - **Hand-over:** `VoiceEffects::new` (allocates megabytes: not on the control loop) → `MixerController::admit_effects` (the cost gate) → `VoiceStart::effects` or `EffectCommand::Replace`. The box comes back on the return queue; dropping it gives its cost back. A chain for other channels or another mixer is refused by the mixer as `Faulted`, and the voice plays dry.
 - **`EffectCommand`** (`send_effects`, ordered with every other command): `Release`, `Replace`, `Set` (values together, 50 ms each: a Fade sends steps at most 50 ms apart), `SetOn` (bypass).
   - `Replace` crossfades over the de-zipper; one during a crossfade waits for it (latest wins), and values go to the latest chain sent.

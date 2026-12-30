@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 34;
+pub const LINK_VERSION: u32 = 35;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -178,6 +178,17 @@ pub enum ToStage {
         kind: EffectKind,
         param: String,
         ramp: PictureRamp,
+    },
+    /// What a playlist's crossfade leaves of the picture from sample `at` on: `rise` times `fall`,
+    /// each 0 to 1, over its opacity, its fades and its stop, which go on as if it were not there.
+    /// In place of every one before it that is dated then or later; before the first one's sample,
+    /// that one. `rise` and `fall` have no `turn` or `path`, and may be dated before `at` (under way
+    /// already) or after it.
+    Cross {
+        picture: u64,
+        at: u64,
+        rise: Box<PictureRamp>,
+        fall: Box<PictureRamp>,
     },
     /// The picture plays from sample `at` (engine clock), `offset` seconds into the file then;
     /// a picture not loaded is ignored. A movie follows its `plan` (its trims, slices and loops
@@ -1181,6 +1192,13 @@ fn check_to_stage(message: &ToStage) -> Result<(), LinkError> {
         }
         ToStage::Ramp { param, ramp, .. } if !ramp.ok(*param) => {
             Err(LinkError::Invalid("picture value out of range"))
+        }
+        ToStage::Cross { rise, fall, .. }
+            if [rise, fall]
+                .iter()
+                .any(|r| !r.ok(PictureParam::Opacity) || r.turn.is_some() || r.path.is_some()) =>
+        {
+            Err(LinkError::Invalid("bad crossfade"))
         }
         ToStage::Play { offset, .. } | ToStage::Pause { offset, .. } if !offset_ok(*offset) => {
             Err(LinkError::Invalid("picture offset out of range"))
@@ -2199,6 +2217,62 @@ mod tests {
             r#"{"type":"ramp","picture":1,"param":"scale_x","ramp":{"from":1e999,"to":1,"at":0,"frames":0,"curve":"linear"}}"#,
         ] {
             assert!(decode_to_stage(line.as_bytes()).is_err(), "{line}");
+        }
+    }
+
+    /// A playlist's crossfade of a picture reads back, its curves too; one past nothing or full, or
+    /// with what only a Fade's ramp has, is refused.
+    #[test]
+    fn a_pictures_crossfade_reads_back_and_one_out_of_range_is_refused() {
+        let point = crate::CurvePoint { t: 0.4, v: 0.7 };
+        let curve = crate::FadeCueCurve {
+            rising: crate::CurveShape {
+                kind: crate::CurveType::Custom,
+                points: vec![point],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let good = PictureRamp {
+            from: 0.0,
+            frames: 144_000,
+            curve: crate::RampCurve::of_fade(&curve, crate::AudioDomain::Linear, -60.0),
+            ..PictureRamp::held(1.0, 48_000)
+        };
+        let cross = |rise: &PictureRamp, fall: PictureRamp| ToStage::Cross {
+            picture: 3,
+            at: 50_000,
+            rise: Box::new(rise.clone()),
+            fall: Box::new(fall),
+        };
+        let whole = cross(&good, PictureRamp::held(0.25, 0));
+        let line = encode(&whole).unwrap();
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), whole);
+        let turn = Some(crate::Turn {
+            base: crate::Orientation::UPRIGHT,
+            axis: [0.0, 1.0, 0.0],
+        });
+        let path = crate::PathRamp::new(vec![[0.0; 2], [1.0; 2]], false, false, 0, 9, 0.0, 0.0);
+        let held = PictureRamp::held(1.0, 0);
+        for bad in [
+            PictureRamp::held(1.01, 0),
+            PictureRamp::held(-0.01, 0),
+            PictureRamp {
+                turn,
+                ..held.clone()
+            },
+            PictureRamp {
+                path: Some(path),
+                ..held.clone()
+            },
+        ] {
+            for bad in [cross(&good, bad.clone()), cross(&bad, held.clone())] {
+                let line = serde_json::to_string(&bad).unwrap();
+                assert!(matches!(
+                    decode_to_stage(line.as_bytes()),
+                    Err(LinkError::Invalid("bad crossfade"))
+                ));
+            }
         }
     }
 

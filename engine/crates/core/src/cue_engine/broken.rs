@@ -86,6 +86,8 @@ struct Facts {
     path_too_short: bool,
     /// The cue is set to continue and lies right inside a Timeline group.
     continue_in_timeline: bool,
+    /// The cue lies right inside a playlist with a crossfade: the time of it, seconds.
+    crossfade: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -228,6 +230,9 @@ struct ModelFacts {
     /// The Timeline groups: a cue right inside one is marked when it is set to continue. Kept so
     /// that only an edit that makes a group one, or ends that, looks at the cues inside it.
     timelines: HashSet<CueId>,
+    /// The playlists with a crossfade on, with its time (the bits of its seconds): a change of
+    /// it looks at the cues right inside, as a group becoming a Timeline group does.
+    crossfades: HashMap<CueId, u64>,
     facts: BTreeMap<CueId, Facts>,
     by_media: HashMap<String, BTreeSet<CueId>>,
     by_patch: HashMap<PatchId, BTreeSet<CueId>>,
@@ -675,9 +680,9 @@ impl CueEngine {
         }
         let ws = cx.ws;
         let tree = self.problems.tree();
-        let in_timeline = (tree.parent(cue))
-            .and_then(|group| self.cue_in(ws, group))
-            .is_some_and(is_timeline);
+        let parent = (tree.parent(cue)).and_then(|group| self.cue_in(ws, group));
+        let in_timeline = parent.is_some_and(is_timeline);
+        let crossfade = parent.and_then(crossfade_of);
         let fresh = self
             .cue_in(ws, cue)
             .and_then(|c| {
@@ -695,9 +700,9 @@ impl CueEngine {
                     |i| ws.input_patches.iter().any(|x| x.id == i),
                     |s| ws.stages.iter().any(|x| x.id == s),
                 );
-                with_continue(facts, c, in_timeline)
+                with_crossfade(with_continue(facts, c, in_timeline), crossfade)
             })
-            .map(|f| judge(cue, &f, &self.problems))
+            .map(|f| self.found(cue, &f, cx.ws))
             .unwrap_or_default();
         if self.problems.current.get(&cue) != Some(&fresh) {
             self.problems.unsignalled = self.problems.unsignalled.saturating_add(1);
@@ -909,6 +914,7 @@ impl CueEngine {
         for id in &delta.gone {
             model.forget(*id);
             model.timelines.remove(id);
+            model.crossfades.remove(id);
         }
         // A group that became a Timeline group, or is one no more, marks or clears the cues in it
         // that continue. Any other edit of a group leaves them alone, however many they are.
@@ -925,6 +931,14 @@ impl CueEngine {
             if changed {
                 let continues = |c: &&Cue| c.continue_mode != ContinueMode::DoNotContinue;
                 inside.extend(cue.children().iter().filter(continues).map(|c| c.id));
+            }
+            let crossfade = crossfade_of(cue).map(f64::to_bits);
+            let was = match crossfade {
+                Some(time) => model.crossfades.insert(*id, time),
+                None => model.crossfades.remove(id),
+            };
+            if was != crossfade {
+                inside.extend(cue.children().iter().map(|c| c.id));
             }
         }
         recompute.extend(inside);
@@ -950,7 +964,10 @@ impl CueEngine {
             let in_timeline =
                 (model.tree.parent(*id)).is_some_and(|group| model.timelines.contains(&group));
             let facts = with_continue(facts, cue, in_timeline);
-            computed.push((*id, facts, own_refs(cue)));
+            let crossfade = (model.tree.parent(*id))
+                .and_then(|group| model.crossfades.get(&group))
+                .map(|time| f64::from_bits(*time));
+            computed.push((*id, with_crossfade(facts, crossfade), own_refs(cue)));
         }
         for (id, facts, target) in computed {
             model.set(id, facts, target);
@@ -962,6 +979,16 @@ impl CueEngine {
         // patch or media status, or an edit that touches the cue or what it targets. A removed
         // cue is refreshed once more so it stops being shown.
         let mut refresh = recompute;
+        // A group's length is its cues', so those around an edit are judged again too.
+        let around: Vec<CueId> =
+            (refresh.iter())
+                .flat_map(|id| model.tree.ancestors(*id))
+                .chain(delta.former_parents.iter().flat_map(|former| {
+                    std::iter::once(*former).chain(model.tree.ancestors(*former))
+                }))
+                .filter(|group| model.is_crossfaded(*group))
+                .collect();
+        refresh.extend(around);
         refresh.extend(delta.gone.iter().copied());
         self.problems.recounting = true;
         self.problems.flips.clear();
@@ -1154,7 +1181,7 @@ impl CueEngine {
         let current: BTreeMap<CueId, Vec<CueProblem>> = fresh
             .facts
             .iter()
-            .map(|(id, f)| (*id, judge(*id, f, p)))
+            .map(|(id, f)| (*id, self.found(*id, f, ws)))
             .filter(|(_, v)| !v.is_empty())
             .collect();
         if current != p.current {
@@ -1347,6 +1374,30 @@ impl CueEngine {
         self.refresh(changed, cx);
     }
 
+    /// The cue's problems: the model's and the binary's ([`judge`]), and what its length shows.
+    fn found(&self, cue: CueId, f: &Facts, ws: &Workspace) -> Vec<CueProblem> {
+        let mut found = judge(cue, f, &self.problems);
+        if let Some(time) = f.crossfade {
+            let cx = Ctx::bare(ws, 0);
+            let length = (self.cue_in(ws, cue)).and_then(|c| self.set_length(c, &cx));
+            if length.is_some_and(|length| length < cx.secs(time, &self.config)) {
+                found.push(CueProblem::ShorterThanCrossfade);
+            }
+        }
+        found
+    }
+
+    /// The lengths of `cues` changed: judges again those of them, and the groups around them,
+    /// that a crossfade holds to a length.
+    pub(super) fn judge_lengths(&mut self, cues: &[CueId], cx: &mut Ctx) {
+        let model = &self.problems.model;
+        let held: BTreeSet<CueId> = (cues.iter())
+            .flat_map(|cue| std::iter::once(*cue).chain(model.tree.ancestors(*cue)))
+            .filter(|cue| model.is_crossfaded(*cue))
+            .collect();
+        self.refresh(held, cx);
+    }
+
     /// Recomputes the problems of `cues` and reports those that changed. A loaded cue that
     /// became broken is unloaded (it cannot start). A cue with a runtime keeps it: its runtime
     /// state is reported until it ends.
@@ -1374,13 +1425,9 @@ impl CueEngine {
             } else {
                 None
             };
-            let p = &mut self.problems;
-            p.checks = p.checks.saturating_add(1);
-            let new = p
-                .model
-                .facts
-                .get(&cue)
-                .map(|f| judge(cue, f, p))
+            self.problems.checks = self.problems.checks.saturating_add(1);
+            let new = (self.problems.model.facts.get(&cue))
+                .map(|f| self.found(cue, f, cx.ws))
                 .unwrap_or_default();
             let started_broken =
                 new.iter().all(CueProblem::lets_play) && self.runs_started_broken(cue);
@@ -1681,6 +1728,9 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
         stage_ids: ws.stages.iter().map(|s| s.id).collect(),
         input_patch_ids: ws.input_patches.iter().map(|p| p.id).collect(),
         timelines: (order.iter().filter(|c| is_timeline(c)).map(|c| c.id)).collect(),
+        crossfades: (order.iter())
+            .filter_map(|c| Some((c.id, crossfade_of(c)?.to_bits())))
+            .collect(),
         ..ModelFacts::default()
     };
     for cue in order {
@@ -1696,12 +1746,20 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
         let in_timeline =
             (out.tree.parent(cue.id)).is_some_and(|group| out.timelines.contains(&group));
         let facts = with_continue(facts, cue, in_timeline);
-        out.set(cue.id, facts, own_refs(cue));
+        let crossfade = (out.tree.parent(cue.id))
+            .and_then(|group| out.crossfades.get(&group))
+            .map(|time| f64::from_bits(*time));
+        out.set(cue.id, with_crossfade(facts, crossfade), own_refs(cue));
     }
     out
 }
 
 impl ModelFacts {
+    /// Whether `cue` lies right inside a playlist with a crossfade.
+    fn is_crossfaded(&self, cue: CueId) -> bool {
+        self.facts.get(&cue).is_some_and(|f| f.crossfade.is_some())
+    }
+
     /// Replaces what the model says about `id`, keeping the indexes in step.
     fn set(&mut self, id: CueId, facts: Option<Facts>, refs: Refs) {
         self.forget(id);
@@ -1887,6 +1945,29 @@ fn with_continue(facts: Option<Facts>, cue: &Cue, in_timeline: bool) -> Option<F
     }
     Some(Facts {
         continue_in_timeline: true,
+        ..facts.unwrap_or_default()
+    })
+}
+
+/// The time of `cue`'s crossfade, seconds, if it is a playlist with one on.
+fn crossfade_of(cue: &Cue) -> Option<f64> {
+    match &cue.kind {
+        CueKind::Group {
+            mode: GroupMode::Playlist { .. },
+            crossfade,
+            ..
+        } if crossfade.on => Some(crossfade.duration),
+        _ => None,
+    }
+}
+
+/// `facts` with the crossfade of the playlist right around the cue.
+fn with_crossfade(facts: Option<Facts>, crossfade: Option<f64>) -> Option<Facts> {
+    if crossfade.is_none() {
+        return facts;
+    }
+    Some(Facts {
+        crossfade,
         ..facts.unwrap_or_default()
     })
 }
@@ -2184,5 +2265,6 @@ fn facts_of<'w>(
             effect_missing,
             path_too_short,
             continue_in_timeline: false,
+            crossfade: None,
         })
 }

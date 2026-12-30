@@ -583,6 +583,7 @@ fn a_fade_on_a_group_fades_its_playing_audio_cues() {
         cue(
             1,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![sound(2), memo(3), short, sound(5)],
             },
@@ -1003,6 +1004,7 @@ fn a_fade_that_stops_its_own_group_reports_once() {
     let mut rig = Rig::new(vec![cue(
         1,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![
                 sound(2),
@@ -1857,6 +1859,7 @@ fn a_group_fade_moves_no_input_level() {
         cue(
             1,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![sound(2)],
             },

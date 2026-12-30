@@ -210,6 +210,12 @@ pub enum Input {
     Reset {
         cue: CueId,
     },
+    /// Move a playing playlist group on to its next child, or back (`back`), as its second
+    /// trigger "play next" or "play previous" does.
+    PlaylistSkip {
+        cue: CueId,
+        back: bool,
+    },
     PlayheadNext {
         list: CueListId,
     },
@@ -658,6 +664,8 @@ pub enum CueProblem {
     /// group's cues start together, so nothing follows this one. It still plays
     /// ([`Self::lets_play`]).
     ContinueInTimeline,
+    /// A child of a playlist whose crossfade takes longer than the cue lasts.
+    ShorterThanCrossfade,
     /// It was triggered while it had problems, which have been fixed since; the run it started
     /// (its timing, without its action) has not ended yet. Gone when that run ends.
     StartedBroken,
@@ -827,6 +835,9 @@ impl fmt::Display for CueProblem {
                 write!(f, "its slices cannot be played: {reason}")
             }
             Self::NothingPlays => write!(f, "every slice is skipped, so no part of its file plays"),
+            Self::ShorterThanCrossfade => {
+                write!(f, "it is shorter than its playlist's crossfade")
+            }
             Self::ContinueInTimeline => write!(
                 f,
                 "is set to continue inside a Timeline group, where nothing follows it"
@@ -880,6 +891,25 @@ pub enum BrokenReason {
 pub struct StopFade {
     pub frames: SampleTime,
     pub curve: FadeCurve,
+}
+
+/// Which of the two gains of a playlist's crossfade an [`Action::CrossVoice`] moves. They multiply:
+/// a cue can rise and fall at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CrossSide {
+    /// Up over the crossfade from the cue's start.
+    Rise,
+    /// Down over the crossfade before the cue's end, or as it is left for another.
+    Fall,
+}
+
+/// Where an [`Action::CrossVoice`] takes its gain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CrossTo {
+    Silence,
+    Full,
+    /// Where it is on the action's sample, held there: a rise cut short.
+    Here,
 }
 
 /// What the engine binary must do. Voice actions concern audio cues only; `offset` is in
@@ -1020,6 +1050,13 @@ pub enum Action {
         tailing: bool,
         at: SampleTime,
     },
+    /// The cue began to fall in its playlist's crossfade, or comes back as its end has moved away
+    /// (`CueEngine::is_crossfading_out`). Not told as the cue ends: its state is.
+    CrossfadeChanged {
+        cue: CueId,
+        out: bool,
+        at: SampleTime,
+    },
     /// The list's standing-by cue (CL-06) changed, or a GO was made that left it; `None` = past
     /// the end or an empty list. `rev` counts these, over all lists of the workspace.
     PlayheadChanged {
@@ -1093,6 +1130,24 @@ pub enum Action {
         gain: f32,
         frames: SampleTime,
         cap: f32,
+    },
+    /// Move one of the two gains a playlist's crossfade has on the run's voice or picture (`side`,
+    /// both full until the first of these) to `to`, from where it is on sample `at`, over `frames`
+    /// along `curve`, even in amplitude; `frames` 0 is the de-zipper, or at once on the voice's
+    /// start sample. They multiply all else there is: no level, fade, duck or stop is touched.
+    ///
+    /// For a run that has started, or on its start sample after its `StartVoice`. From then on the
+    /// binary keeps both gains with the run: they stand still in a pause and go on with every
+    /// voice that takes the run over, so nothing is sent again for a resume, a seek, a move or a
+    /// change of rate or slices. A voice that starts late joins them where the clock is.
+    CrossVoice {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        side: CrossSide,
+        to: CrossTo,
+        frames: SampleTime,
+        curve: RampCurve,
     },
     /// The effects of the run's cue were edited while it plays: one was added, removed or moved.
     /// Its sound or its picture (`list`) goes through `effects` in that order from sample `at`

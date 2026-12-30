@@ -252,6 +252,23 @@ fn ramps_and_stop_fades_freeze_while_paused_and_finish_after_resume() {
         start(ctl, 0, 1, source(&data), 1);
         ctl.send(100, master(1, 0.1, Fade::new(2000, Curve::Exponential)));
     });
+    // So do the rise and the fall of a playlist's blend.
+    check_no_drift(6000, 700, 4000, 2, |ctl| {
+        start(ctl, 0, 1, source(&data), 1);
+        for (at, target, gain, frames) in [
+            (0, GainTarget::PlaylistRise, 0.0, 0),
+            (0, GainTarget::PlaylistRise, 1.0, 1500),
+            (500, GainTarget::PlaylistFall, 0.0, 2000),
+        ] {
+            let kind = CommandKind::Ramp {
+                voice: VoiceId(1),
+                target,
+                gain,
+                fade: Fade::new(frames, Curve::SCurve),
+            };
+            ctl.send(at, kind);
+        }
+    });
     // A stop fade in progress across the pause ends R − P later.
     let out = check_no_drift(3000, 700, 4000, 2, |ctl| {
         start(ctl, 0, 1, source(&data), 1);

@@ -307,6 +307,8 @@ fn in_property(id: Option<CueId>, property: &CueProperty) -> Option<CommandError
         | CueProperty::DuckOthers { .. }
         | CueProperty::Target { .. }
         | CueProperty::GroupMode { .. }
+        // Judged with the edit itself (`set_property`).
+        | CueProperty::Crossfade { .. }
         | CueProperty::Media { .. }
         | CueProperty::Stage { .. }
         | CueProperty::BlendMode { .. }

@@ -374,7 +374,12 @@ pub fn command(store: &Store, ticked: &[Prop], source: &Cue, cues: &[&Cue]) -> O
             Prop::ALL
                 .into_iter()
                 .filter(|p| ticked.contains(p) && p.applies(store, source, cue))
-                .filter_map(|p| edit(store, p, source, cue))
+                .flat_map(|p| {
+                    let with_mode = (p == Prop::GroupMode)
+                        .then(|| crossfade(source, cue))
+                        .flatten();
+                    edit(store, p, source, cue).into_iter().chain(with_mode)
+                })
         })
         .collect();
     cues::all(commands)
@@ -389,6 +394,19 @@ fn fields(source: &Cue, names: &[&str]) -> Map<String, Value> {
         .iter()
         .filter_map(|n| kind.get(*n).map(|v| ((*n).to_owned(), v.clone())))
         .collect()
+}
+
+/// A group's crossfade goes with its mode.
+fn crossfade(source: &Cue, cue: &Cue) -> Option<Command> {
+    match &source.kind {
+        CueKind::Group { crossfade, .. } => Some(cues::set(
+            cue.id,
+            CueProperty::Crossfade {
+                value: (**crossfade).clone(),
+            },
+        )),
+        _ => None,
+    }
 }
 
 fn edit(store: &Store, prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {

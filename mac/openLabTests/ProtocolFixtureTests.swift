@@ -594,7 +594,7 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(range("low_pass.slope"), .choice(values: [12, 24], initial: 12, unit: "db_per_octave"))
         for (fixture, expected) in [("runtime_state_tailing", true), ("runtime_state_idle", false)] {
             guard case .runtime(_, let changes) = try ServerMessage.decode(try Fixtures.text("server", fixture)),
-                case .cueState(_, let state, _, let tailing)? = changes.first
+                case .cueState(_, let state, _, let tailing, _)? = changes.first
             else { return XCTFail(fixture) }
             XCTAssertEqual(state, .idle, fixture)
             XCTAssertEqual(tailing, expected, fixture)
@@ -820,7 +820,7 @@ final class ProtocolFixtureTests: XCTestCase {
                 + #"{"type":"cue_state","cue":"b","state":"broken","reason":"beam_lost"},"#
                 + #"{"type":"playhead","list":"l","cue":"b"}]}"#)
         guard case .runtime(1, let changes) = m, changes.count == 2,
-            case .cueState("b", .broken, nil, false) = changes[0],
+            case .cueState("b", .broken, nil, false, nil) = changes[0],
             case .playhead(let list, let head, _, _, _) = changes[1]
         else { return XCTFail("\(m)") }
         XCTAssertEqual(list, "l")
@@ -989,6 +989,37 @@ final class ProtocolFixtureTests: XCTestCase {
             default: XCTFail(fixture)
             }
         }
+    }
+
+    /// A playlist's crossfade: the command as core's fixture, the group's key read back, the mark of the
+    /// leaving cue and the problem of a child too short for it.
+    func testTheCrossfadeMatchesTheEngineFixtures() throws {
+        let cue: ModelID = "00000000-0000-0000-0000-00000000000c"
+        var value = PlaylistCrossfade()
+        value.on = true
+        value.duration = 5
+        value.fadeOut.shape.type = "linear"
+        value.fadeOut.start = 0.25
+        value.fadeIn.shape.type = "custom"
+        value.fadeIn.shape.points = [.init(t: 0.5, v: 0.75)]
+        value.fadeIn.end = 0.75
+        let golden = try Fixtures.json("client", "command_set_crossfade")["command"]
+        let encoded = JSONValue.parse(try Command.setProperty(cue, .crossfade(value)).json.text())
+        XCTAssertEqual(normalised(encoded), normalised(golden))
+        XCTAssertEqual(PlaylistCrossfade(json: golden?["property"]?["value"]), value)
+        XCTAssertEqual(PlaylistCrossfade(json: nil), PlaylistCrossfade())
+
+        let marked = try ServerMessage.decode(try Fixtures.text("server", "runtime_state_crossfading_out"))
+        guard case .runtime(_, let changes) = marked, case .cueState(_, .running, _, _, let side)? = changes.first
+        else { return XCTFail("\(marked)") }
+        XCTAssertEqual(side, "out")
+
+        let short = try ServerMessage.decode(try Fixtures.text("server", "runtime_problem_shorter_than_crossfade"))
+        guard case .runtime(_, let reports) = short, case .problems(_, let problems)? = reports.first,
+            let problem = problems.first
+        else { return XCTFail("\(short)") }
+        XCTAssertFalse(problem.letsPlay)
+        XCTAssertNotEqual(loc("problem.shorter_than_crossfade"), "problem.shorter_than_crossfade")
     }
 
     /// The Basics and Triggers properties encode as core's fixtures (`command_set_cue_*`).

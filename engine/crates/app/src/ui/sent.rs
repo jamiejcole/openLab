@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, a
+//! playlist's mode and crossfade, a
 //! path, whose points go as one list, a Network cue's fade curve, a cue's levels and slices, its
 //! effects and those of a patch's outputs, which each edit changes in place, the workspace's MIDI
 //! controls, a cue list's timecode settings), held from when they are sent until the engine answers them. A later edit of the same value is built on the last one sent and not on
@@ -144,6 +145,8 @@ pub fn whole(command: &Command) -> bool {
             CueProperty::Triggers { .. }
                 | CueProperty::FadeAndStopOthers { .. }
                 | CueProperty::DuckOthers { .. }
+                | CueProperty::GroupMode { .. }
+                | CueProperty::Crossfade { .. }
                 | CueProperty::Effects { .. }
                 | CueProperty::EditEffects { .. }
         ),
@@ -310,11 +313,25 @@ fn replaces(command: &Command, before: &Command) -> bool {
                 .zip(old)
                 .all(|(new, old)| replaces(new, old));
     }
+    if let (Some(id), Some(of)) = (crossfade_of(command), crossfade_of(before)) {
+        return id == of;
+    }
     if let (Some((id, new)), Some((of, old))) = (path_parts(command), path_parts(before)) {
         return id == of && old.keys().all(|k| new.contains_key(k));
     }
     matches!((only_whole(command), only_whole(before)), (Some((id, new)), Some((of, old)))
         if id == of && old.keys().all(|k| new.contains_key(k)))
+}
+
+/// The cue whose crossfade the edit sets, whole.
+fn crossfade_of(command: &Command) -> Option<CueId> {
+    match command {
+        Command::SetCueProperty {
+            id,
+            property: CueProperty::Crossfade { .. },
+        } => Some(*id),
+        _ => None,
+    }
 }
 
 /// The cue and the fields of an edit that sets nothing but fields that go whole.
@@ -385,6 +402,16 @@ fn apply_property(property: &CueProperty, cue: &mut Cow<'_, Cue>) {
         }
         CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
         CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
+        CueProperty::GroupMode { value } => {
+            if let CueKind::Group { mode, .. } = &mut cue.to_mut().kind {
+                *mode = *value;
+            }
+        }
+        CueProperty::Crossfade { value } => {
+            if let CueKind::Group { crossfade, .. } = &mut cue.to_mut().kind {
+                (**crossfade).clone_from(value);
+            }
+        }
         CueProperty::Effects { list, value } => {
             effects::edit_kind(&mut cue.to_mut().kind, *list, Err(value));
         }

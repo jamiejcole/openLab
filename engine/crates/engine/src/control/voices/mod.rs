@@ -930,6 +930,8 @@ pub struct Voices {
     starts_hushed: bool,
     /// See [`Voices::hush_starts_of`].
     starts_covered: VecDeque<(hush::Until, Arc<hush::Cover>)>,
+    /// What a playlist's crossfade does to its cues' runs, by run (`playlist.rs`).
+    crosses: HashMap<RunId, playlist::Cross>,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1122,6 +1124,7 @@ mod end_time;
 mod events;
 mod hush;
 mod live_rate;
+mod playlist;
 mod priming;
 mod queries;
 mod rate;
@@ -1441,8 +1444,8 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
     }
 }
 
-/// The gain `target` has on a voice's first sample: what `vs` starts it with (the duck stage at
-/// 1.0, its cap at the mixer's ceiling).
+/// The gain `target` has on a voice's first sample: what `vs` starts it with (the duck stage and
+/// a playlist's rise and fall at 1.0, the duck's cap at the mixer's ceiling).
 fn initial_gain(vs: &VoiceStart, target: GainTarget) -> f32 {
     let width = vs.cue_outputs.len();
     match target {
@@ -1462,6 +1465,7 @@ fn initial_gain(vs: &VoiceStart, target: GainTarget) -> f32 {
         }
         GainTarget::Input(i) => vs.inputs.get(usize::from(i)).copied().unwrap_or(1.0),
         GainTarget::Trim => vs.trim,
+        GainTarget::PlaylistRise | GainTarget::PlaylistFall => 1.0,
         GainTarget::CueOutputTrim(o) => vs.output_trims.get(usize::from(o)).copied().unwrap_or(1.0),
     }
 }
@@ -1635,6 +1639,14 @@ pub fn mixer_shape(s: &RampShape) -> Option<FadeShape> {
         side(&s.rising)?,
         side(&s.falling)?,
     ))
+}
+
+/// The curve and the shape a [`Queued::Ramp`] has for `curve`.
+fn on_curve(curve: &RampCurve) -> (Curve, Option<Arc<RampShape>>) {
+    match curve {
+        RampCurve::Standard(c) => (to_curve(*c), None),
+        RampCurve::Shaped(s) => (Curve::Linear, Some(s.clone())),
+    }
 }
 
 pub fn to_curve(c: FadeCurve) -> Curve {

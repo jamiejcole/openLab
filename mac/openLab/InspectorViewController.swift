@@ -109,6 +109,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let groupModeAbout = NSTextField(wrappingLabelWithString: "")
     let groupLoopCheck = NSButton(checkboxWithTitle: loc("inspector.groupLoop"), target: nil, action: nil)
     let groupShuffleCheck = NSButton(checkboxWithTitle: loc("inspector.groupShuffle"), target: nil, action: nil)
+    /// A Playlist group's own tab, and the cues it was last drawn for.
+    lazy var playlist = PlaylistPanel(shuffle: groupShuffleCheck, loop: groupLoopCheck)
+    var playlistShown: [ModelID] = []
     /// The Mode tab, in the tab view only while a Group cue is selected.
     private var modeItem: NSTabViewItem?
     /// The Levels tab of an Audio cue (AUD-06, AUD-08) and the Fade tab of a Fade cue (CT-10), each in
@@ -424,6 +427,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeGeometry.endScrubbing()
         fadeGeometry.path.canvas.endDrag()
         fadeSettings.endDrag()
+        playlist.endDrag()
         networkFade.endDrag()
         audioLevels.endGesture()
         trimLevels.endGesture()
@@ -719,6 +723,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         item.view = columns
         let triggers = triggersTab(row: row, column: column)
         modeItem = modeTab(row: row, column: column)
+        let playlistItem = playlistTab()
         loadTimeItem = loadTimeTab(row: row, column: column)
         let newTarget = newTargetTab(row: row, column: column)
         let devamp = devampTab(row: row, column: column)
@@ -738,6 +743,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         for i in [
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
             timecodeItem, midiItem, fadeAudioFxItem, audioFxItem, fadeVideoFxItem,
+            playlistItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, trimItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 }
             )
@@ -1061,13 +1067,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         return filler
     }
 
-    /// The Mode tab of a Group cue (CT-22): how starting the group starts its children. Loop and
-    /// shuffle belong to a playlist only (QLab keeps them on its Playlist tab).
+    /// The Mode tab of a Group cue (CT-22): how starting the group starts its children. What only a playlist
+    /// has is on its own tab (`playlistTab`).
     private func modeTab(
         row: (String, NSView) -> NSView, column: ([NSView], CGFloat?) -> NSStackView
     ) -> NSTabViewItem {
-        groupLoopCheck.setAX(AX.inspectorGroupLoop)
-        groupShuffleCheck.setAX(AX.inspectorGroupShuffle)
         for (n, key) in Self.groupModes.enumerated() {
             let r = groupModeRadios[n]
             r.title = loc("inspector.groupMode.\(key)")
@@ -1091,8 +1095,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         groupModeAbout.textColor = .secondaryLabelColor
         groupModeAbout.preferredMaxLayoutWidth = 320
         groupModeAbout.setAX("inspector-group-mode-about")
-        // Loop and shuffle are the playlist's own options: drawn only while the mode is a playlist.
-        let about = NSStackView(views: [groupModeTitle, groupModeAbout, groupLoopCheck, groupShuffleCheck])
+        let about = NSStackView(views: [groupModeTitle, groupModeAbout])
         about.orientation = .vertical
         about.distribution = .fill
         about.alignment = .leading
@@ -1146,17 +1149,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     func renderMode(_ cue: Cue) {
         let mode = cue.kindType == "group" ? cue.raw["kind"]?["mode"] : nil
         guard let mode else { return }
-        let type = mode["type"]?.stringValue ?? "timeline"
-        showGroupModes([type])
-        let playlist = type == "playlist"
-        groupLoopCheck.state = playlist && mode["loop"] == .bool(true) ? .on : .off
-        groupShuffleCheck.state = playlist && mode["shuffle"] == .bool(true) ? .on : .off
-        groupLoopCheck.isEnabled = playlist
-        groupShuffleCheck.isEnabled = playlist
+        showGroupModes([mode["type"]?.stringValue ?? "timeline"])
     }
 
-    /// Ticks the radio of the mode every cue shown has (none when they differ), names it with what it
-    /// does, and shows the playlist's options only when every cue is a playlist.
+    /// Ticks the radio of the mode every cue shown has (none when they differ) and names it with what it does.
     func showGroupModes(_ types: [String]) {
         let one = Set(types).count == 1 ? types.first : nil
         for (n, r) in groupModeRadios.enumerated() { r.state = Self.groupModes[n] == one ? .on : .off }
@@ -1164,9 +1160,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         groupModeAbout.isHidden = one == nil
         groupModeTitle.stringValue = one.map { loc("inspector.groupMode.\($0)") } ?? ""
         groupModeAbout.stringValue = one.map { loc("inspector.groupMode.\($0).about") } ?? ""
-        let playlists = one == "playlist"
-        groupLoopCheck.isHidden = !playlists
-        groupShuffleCheck.isHidden = !playlists
     }
 
     @objc private func groupModeChosen(_ sender: NSButton) {
@@ -1177,15 +1170,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Choosing the type a cue already has changes nothing, and must not clear the playlist's loop
         // and shuffle. A new type starts from what the model holds (a type that has no loop or shuffle
         // holds none).
-        sendEach(key: "groupMode") { cue in
+        sendGroupField("mode", of: editCues) { cue in
             let mode = cue.raw["kind"]?["mode"]
             guard cue.kindType == "group", type != (mode?["type"]?.stringValue ?? "timeline") else { return nil }
             let playlist = type == "playlist"
-            return .setProperty(
-                cue.id,
-                .groupMode(
-                    type: type, loop: playlist && mode?["loop"] == .bool(true),
-                    shuffle: playlist && mode?["shuffle"] == .bool(true)))
+            return .groupMode(
+                type: type, loop: playlist && mode?["loop"] == .bool(true),
+                shuffle: playlist && mode?["shuffle"] == .bool(true))
         }
         render()
     }
@@ -1463,7 +1454,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderTriggers(cueForEdit ?? cue)
         flaggedCheck.state = cue.raw["flagged"] == .bool(true) ? .on : .off
         armedCheck.state = cue.raw["armed"] == .bool(false) ? .off : .on
-        renderMode(cue)
+        renderMode(cueForEdit ?? cue)
+        renderPlaylist([cueForEdit ?? cue])
         renderDevamp(cue)
         renderNetwork(cue, model: model)
         renderNetworkSend([cueForKindEdit ?? cue])
@@ -1599,6 +1591,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         trimLevels.isLocked = isLocked
         fadeLevels.isLocked = isLocked
         fadeSettings.isLocked = isLocked
+        playlist.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
         networkFade.isLocked = isLocked
         fadeRate.isLocked = isLocked
@@ -2000,12 +1993,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             // The other box as shown (a click on it may not be answered yet); a mixed one is each cue's own.
             let other = loop ? groupShuffleCheck : groupLoopCheck
             let shown: Bool? = other.state == .mixed ? nil : other.state == .on
-            sendEach(key: "groupMode") { cue in
+            sendGroupField("mode", of: editCues) { cue in
                 let mode = cue.raw["kind"]?["mode"]
-                guard cue.kindType == "group" else { return nil }
+                guard cue.isPlaylist else { return nil }
                 let own = shown ?? (mode?[loop ? "shuffle" : "loop"] == .bool(true))
-                return .setProperty(
-                    cue.id, .groupMode(type: "playlist", loop: loop ? on : own, shuffle: loop ? own : on))
+                return .groupMode(type: "playlist", loop: loop ? on : own, shuffle: loop ? own : on)
             }
             return
         }

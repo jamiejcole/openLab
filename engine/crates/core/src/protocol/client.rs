@@ -267,6 +267,15 @@ pub enum TransportAction {
     RevertFade {
         cue: CueId,
     },
+    /// Starts the next child of a playlist group that is playing one (paused too), with its
+    /// crossfade, as the second trigger "play next" does. Anything else is left alone.
+    PlaylistNext {
+        cue: CueId,
+    },
+    /// The same with the child before it.
+    PlaylistPrevious {
+        cue: CueId,
+    },
     /// The hotkey or MIDI key that triggered the cue went up (second trigger on release).
     TriggerReleased {
         cue: CueId,
@@ -344,6 +353,8 @@ impl TransportAction {
             | Self::StartList { .. }
             | Self::ListTriggerReleased { .. }
             | Self::RevertFade { .. }
+            | Self::PlaylistNext { .. }
+            | Self::PlaylistPrevious { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
         }

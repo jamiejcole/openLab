@@ -112,7 +112,14 @@ fn fade(n: u128, target: u128, secs: f64, curve: FadeCurve, master_db: f64, stop
 }
 
 fn group(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 fn playlist(loop_: bool, shuffle: bool) -> GroupMode {

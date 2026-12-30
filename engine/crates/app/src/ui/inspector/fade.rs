@@ -14,7 +14,7 @@ use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
-use crate::ui::curve::{self, Graph, Phase};
+use crate::ui::curve::{self, Change, Graph, Phase};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::Look;
 use crate::ui::window::View;
@@ -123,9 +123,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 },
                 dark: view.look.dark,
                 readout: None,
+                side: None,
             };
             view.win.inspector.take_keys(graph.id);
-            if let Some((points, phase)) = graph.show(ui, rect) {
+            if let Some((Change::Points(points), phase)) = graph.show(ui, rect) {
                 edited(view, chosen, points, phase, rising, mirrors);
             }
         }

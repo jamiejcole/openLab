@@ -103,6 +103,7 @@ cue, and the cue shows as broken where it cannot run.
 | An Audio or Video cue's `end_time` less than 50 ms after its `start_time` (`MIN_SLICE_SECONDS`) | Warning; `end_time` moved to `start_time` + 50 ms (QLab 5's shortest trim) |
 | A Fade cue's `curve` with a value out of range (§5.2 "Fade cue curve": a parameter outside 0.01 to 100, more than 64 points, a point outside the graph, on an end or out of time order) | Warning (`InvalidValue` naming `curve`); both shapes become the default, the audio domain is kept. An edit, add or paste carrying one is refused |
 | An Audio cue's `fade_shape` with a value out of range (§5.3: a shape a Fade cue curve may not hold, or a `type` other than `linear` or `custom`) | Warning (`InvalidValue` naming `fade_shape`); it becomes `null`, so the fades follow their curves. An edit, add or paste carrying one is refused |
+| A group's `crossfade` with a value out of range (§5.3 `group`: a `duration` below 0, over 86400 or not finite, a shape a Fade cue curve may not hold, `start` and `end` outside `0 <= start < end <= 1`) | Warning (`InvalidValue` `crossfade.duration`, `crossfade.fade_out` or `crossfade.fade_in`); the time is held within its range (not finite: 3), a bad shape is replaced by the default, bad ends by 0 and 1 |
 | Slice markers out of order | Warning; sorted |
 | A slice marker at or before `start_time`, or at or after `end_time` | Warning; removed |
 | Two slice markers at the same time | Warning; the second is removed |
@@ -466,6 +467,7 @@ Option on macOS).
 | Field | Type | Meaning |
 |---|---|---|
 | `mode` | object | `{"type": "timeline"}`: start all children together (each after its own pre-wait). `{"type": "start_first_and_enter"}`: start the first child and move the playhead into the group. `{"type": "start_first_and_go_to_next"}`: start the first child and move the playhead past the group. `{"type": "playlist", "loop": bool, "shuffle": bool}`: play children one after another. `{"type": "start_random"}`: start one child at random. |
+| `crossfade` | object | Optional, written only when it is not the default. How a `playlist` blends its children (QLab 5 manual p. 143), kept while the group has another `mode`. `on` (bool, default `false`); `duration` (seconds, 0 to 86400, default 3); `fade_out` and `fade_in`, each `{"shape", "start", "end"}`: a curve shape as §5.2 "Fade cue curve" (default `s_curve`), and where in `duration` the fade begins and ends, `0 <= start < end <= 1` (default 0 and 1). A key left out is its default. While `on` in `playlist` mode, each child with a sound or a picture rises over `duration` from its start and falls over it before its end, and the next child starts as the fall begins. While `on` in `playlist` mode, a child known to last less than `duration` is broken (docs/protocol.md, `shorter_than_crossfade`). |
 | `children` | array of cues | Nested cues, at most 32 levels deep in total. |
 
 **Control cues** — act on another cue.

@@ -1108,6 +1108,7 @@ fn field_of(property: &CueProperty) -> Option<&'static str> {
     match property {
         CueProperty::Target { .. } => Some("target"),
         CueProperty::GroupMode { .. } => Some("mode"),
+        CueProperty::Crossfade { .. } => Some("crossfade"),
         CueProperty::Media { .. } => Some("media"),
         CueProperty::Stage { .. } => Some("stage"),
         CueProperty::Destination { .. } => Some("destination"),
@@ -1338,6 +1339,7 @@ mod tests {
                 NetworkPatchId(Uuid::from_u128(1)),
             );
             let group = CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![wait(11)],
             };
@@ -2042,6 +2044,7 @@ mod tests {
 
     fn s_group() -> CueKind {
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: Vec::new(),
         }

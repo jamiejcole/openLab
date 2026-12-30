@@ -389,6 +389,9 @@ fn field_words(field: &str) -> (String, bool) {
         "outputs.channels" => ("cue output pairs", true),
         "device_outputs.channels" => ("device output pairs", true),
         "curve" | "fade_curve" => ("fade curve", false),
+        "crossfade.duration" => ("crossfade time", false),
+        "crossfade.fade_out" => ("crossfade fade-out curve", false),
+        "crossfade.fade_in" => ("crossfade fade-in curve", false),
         "fps" => ("send rate (1 to 120 messages a second)", false),
         "fade_from" => ("fade start value (at most 1,000,000,000 either way)", false),
         "fade_to" => ("fade end value (at most 1,000,000,000 either way)", false),
@@ -2305,8 +2308,12 @@ impl Checker {
                 }
             }
             CueKind::Reset { target_type, .. } => self.target_type(id, target_type),
-            CueKind::Group { .. }
-            | CueKind::Start { .. }
+            CueKind::Group { crossfade, .. } => {
+                for field in crossfade.repair() {
+                    self.warn(id, IssueKind::InvalidValue { field });
+                }
+            }
+            CueKind::Start { .. }
             | CueKind::Stop { .. }
             | CueKind::Pause { .. }
             | CueKind::Devamp { .. }

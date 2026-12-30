@@ -16,6 +16,7 @@ use eframe::egui::{self, Key, Modifiers, Rect, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::cues::Field;
 use openlab_app::slices;
+use openlab_app::ui::actions::Action;
 use openlab_app::ui::window::MIN_SIZE;
 use openlab_core::{
     Command, Cue, CueKind, CueListId, CueProperty, FadePath, GroupMode, MAX_PATH_POINTS, Pair,
@@ -149,6 +150,7 @@ fn a_groups_mode_is_chosen_and_undone() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Group", "Mode");
     press(&mut s, Role::RadioButton, "Playlist");
+    press(&mut s, Role::Tab, "Playlist");
     press(&mut s, Role::CheckBox, strings::PLAYLIST_SHUFFLE);
     let CueKind::Group { mode, .. } = cue(&s).kind else {
         panic!("not a group");
@@ -161,9 +163,10 @@ fn a_groups_mode_is_chosen_and_undone() {
     // The picture beside the name is the mode's, as the row's is.
     press(&mut s, Role::Tab, "Basics");
     widget(&s, Role::Image, "Group, Playlist");
-    press(&mut s, Role::Tab, "Mode");
+    press(&mut s, Role::Tab, "Playlist");
     undo(&mut s);
     assert!(!ticked(&s, Role::CheckBox, strings::PLAYLIST_SHUFFLE));
+    press(&mut s, Role::Tab, "Mode");
     undo(&mut s);
     assert!(!ticked(&s, Role::RadioButton, "Playlist"));
 }
@@ -6135,6 +6138,7 @@ fn s11_a_start_on_a_tile_and_one_in_a_group() {
     let show = Lists::new();
     let start = |n, name| acting(n, name, "start", EFFECTS.as_target());
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![start(2, "Inside")],
     };
@@ -6192,6 +6196,7 @@ fn p1_and_p2_a_stop_aimed_at_a_list() {
         acting(2, "Quiet", "stop", EFFECTS.as_target()),
     ];
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![wait_of(16, "Drops", 60.0)],
     };
@@ -6497,6 +6502,7 @@ fn p8_disarm_and_arm() {
 fn fading(show: Lists, mut acts: Vec<Cue>) -> Screen {
     let own = show.main();
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: GroupMode::Timeline,
         children: vec![show.sound(THUNDER, "Thunder", -6.0)],
     };
@@ -7257,4 +7263,426 @@ fn osc_show_mode_keeps_typed_text() {
     );
     switch(&mut s, true);
     assert!(s.shows("\u{201c}xyz\u{201d}"), "{:?}", s.drawn());
+}
+
+/// The `Playlist` test show, its files made: a playlist of three 10 s tones, a second whose last
+/// child is 1 s long, and a memo.
+fn playlist_show() -> Screen {
+    let mut s = Screen::new();
+    let dir = s.dir.path().join("show");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let file = dir.join("Playlist.openlab");
+    let stored = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../mac/TestShows/Playlist/Playlist.openlab"
+    );
+    std::fs::copy(stored, &file).unwrap();
+    for (name, seconds) in [("a", 10.0), ("b", 10.0), ("c", 10.0), ("short", 1.0)] {
+        common::wav(&dir.join(format!("media/{name}.wav")), seconds);
+    }
+    s.hand_over(vec![file]);
+    s.until("the show", |s| !s.h.state().windows().is_empty());
+    s.until("the files read", |s| s.store().durations.len() == 5);
+    s.settle();
+    s
+}
+
+/// The cue of the list's row titled `title`.
+fn titled<'a>(s: &'a Screen, title: &str) -> &'a Cue {
+    let store = s.store();
+    let mut rows = s.window().rows.all().iter();
+    let row = rows
+        .find(|r| openlab_app::cues::title(store, store.cue(r.cue).unwrap()) == title)
+        .unwrap_or_else(|| panic!("no row {title} in {:?}", s.row_names()));
+    store.cue(row.cue).unwrap()
+}
+
+fn crossfade(s: &Screen, title: &str) -> openlab_core::PlaylistCrossfade {
+    match &titled(s, title).kind {
+        CueKind::Group { crossfade, .. } => (**crossfade).clone(),
+        _ => panic!("not a group"),
+    }
+}
+
+fn pick_row(s: &mut Screen, title: &str, modifiers: Modifiers) {
+    let at = s.row(title).center();
+    s.click_at(at, modifiers);
+    s.settle();
+}
+
+/// The room round the graph for the handles at its corners.
+const HANDLES: f32 = 6.0;
+
+/// Where the graph of one side of the crossfade is, without the room for its handles.
+fn plot(s: &Screen, side: &str) -> Rect {
+    widget(s, Role::Image, side).shrink(HANDLES)
+}
+
+/// The place at `t` across and `v` up a graph.
+fn on_graph(plot: Rect, t: f32, v: f32) -> egui::Pos2 {
+    egui::pos2(
+        plot.left() + t * plot.width(),
+        plot.bottom() - v * plot.height(),
+    )
+}
+
+fn greyed(s: &Screen, role: Role, name: &str) -> bool {
+    let node = s.h.get_by_role_and_label(role, name);
+    node.accesskit_node().is_disabled()
+}
+
+const HOUSE: &str = "1 \u{b7} House music";
+const INTERVAL: &str = "2 \u{b7} Interval music";
+
+#[test]
+fn the_playlist_tab_edits_undo_and_show_mode() {
+    let mut s = playlist_show();
+    pick_row(&mut s, HOUSE, PLAIN);
+    press(&mut s, Role::Tab, "Playlist");
+    // Off: the ticks alone work, and no graph is drawn.
+    assert!(!ticked(&s, Role::CheckBox, strings::CROSSFADE));
+    assert!(greyed(&s, Role::TextInput, strings::CROSSFADE_TIME));
+    assert!(greyed(&s, Role::Button, strings::CROSSFADE_RESET));
+    assert!(greyed(&s, Role::ComboBox, strings::CROSSFADE_OUT));
+    assert!(!greyed(&s, Role::CheckBox, strings::PLAYLIST_LOOP));
+    assert!(s.h.query_by_label(strings::CROSSFADE_OUT).is_some());
+    assert!(
+        s.h.query_by_role_and_label(Role::Image, strings::CROSSFADE_OUT)
+            .is_none()
+    );
+
+    press(&mut s, Role::CheckBox, strings::CROSSFADE);
+    assert!(crossfade(&s, HOUSE).on);
+    assert!(!greyed(&s, Role::TextInput, strings::CROSSFADE_TIME));
+    assert!(!greyed(&s, Role::ComboBox, strings::CROSSFADE_IN));
+    assert!(s.shows("Outgoing, 3.0 s"));
+    fill(&mut s, strings::CROSSFADE_TIME, "2");
+    assert_eq!(crossfade(&s, HOUSE).duration, 2.0);
+    assert!(s.shows("Incoming, 2.0 s"));
+    undo(&mut s);
+    assert_eq!(crossfade(&s, HOUSE).duration, 3.0);
+    fill(&mut s, strings::CROSSFADE_TIME, "2");
+
+    // A press on the straight line of a custom curve adds a point and carries it: one step.
+    choose(&mut s, strings::CROSSFADE_OUT, "Custom");
+    let out = plot(&s, strings::CROSSFADE_OUT);
+    s.drag(on_graph(out, 0.4, 0.6), on_graph(out, 0.35, 0.8));
+    s.settle();
+    let points = crossfade(&s, HOUSE).fade_out.shape.points;
+    let [point] = points.as_slice() else {
+        panic!("{points:?}");
+    };
+    assert!((point.t - 0.35).abs() < 0.02 && (point.v - 0.8).abs() < 0.02);
+    assert!(crossfade(&s, HOUSE).fade_in.shape.points.is_empty());
+    undo(&mut s);
+    assert!(crossfade(&s, HOUSE).fade_out.shape.points.is_empty());
+    s.click_at(on_graph(out, 0.4, 0.6), PLAIN);
+    s.settle();
+    // Its time and level stand in the column's foot, and can be typed.
+    assert_eq!(field(&s, strings::CROSSFADE_POINT_LEVEL), "60%");
+    fill(&mut s, strings::CROSSFADE_POINT_LEVEL, "50");
+    assert!((crossfade(&s, HOUSE).fade_out.shape.points[0].v - 0.5).abs() < 0.001);
+    fill(&mut s, strings::CROSSFADE_POINT_TIME, "0.5");
+    assert!((crossfade(&s, HOUSE).fade_out.shape.points[0].t - 0.25).abs() < 0.001);
+    assert_eq!(field(&s, strings::CROSSFADE_POINT_LEVEL), "50%");
+    fill(&mut s, strings::CROSSFADE_POINT_LEVEL, "200");
+    assert!(s.shows(strings::BAD_CROSSFADE_LEVEL));
+
+    // With a point of one curve chosen, a press on the other's line adds a point there, and
+    // that one is chosen: the first curve's stays as it was.
+    choose(&mut s, strings::CROSSFADE_IN, "Straight lines");
+    s.click_at(on_graph(out, 0.25, 0.5), PLAIN);
+    s.settle();
+    let held = crossfade(&s, HOUSE).fade_out;
+    s.click_at(on_graph(out, 0.75, 0.75), PLAIN);
+    s.settle();
+    assert_eq!(crossfade(&s, HOUSE).fade_in.shape.points.len(), 1);
+    assert_eq!(crossfade(&s, HOUSE).fade_out, held);
+    assert_eq!(field(&s, strings::CROSSFADE_POINT_LEVEL), "75%");
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert!(crossfade(&s, HOUSE).fade_in.shape.points.is_empty());
+    assert_eq!(crossfade(&s, HOUSE).fade_out, held);
+    assert_eq!(s.row_names().len(), 8, "Delete took a point, not the cue");
+
+    // A press beside both curves lets the chosen point go, and Delete then takes nothing.
+    s.click_at(on_graph(out, 0.25, 0.5), PLAIN);
+    s.settle();
+    assert!(field(&s, strings::CROSSFADE_POINT_LEVEL).ends_with('%'));
+    s.click_at(on_graph(out, 0.6, 0.97), PLAIN);
+    s.settle();
+    assert!(
+        s.h.query_by_role_and_label(Role::TextInput, strings::CROSSFADE_POINT_TIME)
+            .is_none()
+    );
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert_eq!(crossfade(&s, HOUSE).fade_out, held);
+    assert_eq!(s.row_names().len(), 8);
+    // Nor after a press on a curve that has no points to choose.
+    let line = plot(&s, strings::CROSSFADE_IN);
+    s.click_at(on_graph(line, 0.5, 0.5), PLAIN);
+    s.settle();
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert_eq!(s.row_names().len(), 8);
+
+    // An end moved in time: one step, and the length beside the menu says so.
+    let ends = plot(&s, strings::CROSSFADE_IN);
+    s.drag(on_graph(ends, 0.0, 0.0), on_graph(ends, 0.25, 0.3));
+    s.settle();
+    assert!((crossfade(&s, HOUSE).fade_in.start - 0.25).abs() < 0.01);
+    assert!(s.shows("Incoming, 1.5 s"));
+    assert_eq!(field(&s, strings::CROSSFADE_POINT_TIME), "00:00.500");
+    assert!(
+        s.h.query_by_role_and_label(Role::TextInput, strings::CROSSFADE_POINT_LEVEL)
+            .is_none(),
+        "an end has no level"
+    );
+    undo(&mut s);
+    assert_eq!(crossfade(&s, HOUSE).fade_in.start, 0.0);
+    s.drag(on_graph(ends, 1.0, 1.0), on_graph(ends, 0.5, 0.9));
+    s.settle();
+    assert!((crossfade(&s, HOUSE).fade_in.end - 0.5).abs() < 0.01);
+
+    // Reset: 3 s and S-curves, the crossfade still on, in one step.
+    let before = crossfade(&s, HOUSE);
+    press(&mut s, Role::Button, strings::CROSSFADE_RESET);
+    let reset = openlab_core::PlaylistCrossfade {
+        on: true,
+        ..Default::default()
+    };
+    assert_eq!(crossfade(&s, HOUSE), reset);
+    undo(&mut s);
+    assert_eq!(crossfade(&s, HOUSE), before);
+
+    // Shuffle and loop, asked for before the engine answers the first, both hold.
+    let shuffle = widget(&s, Role::CheckBox, strings::PLAYLIST_SHUFFLE).center();
+    let looped = widget(&s, Role::CheckBox, strings::PLAYLIST_LOOP).center();
+    let held = s.pause_engine();
+    s.click_at(shuffle, PLAIN);
+    s.click_at(looped, PLAIN);
+    drop(held);
+    s.settle();
+    let CueKind::Group { mode, .. } = titled(&s, HOUSE).kind else {
+        panic!("not a group");
+    };
+    let both = GroupMode::Playlist {
+        loop_: true,
+        shuffle: true,
+    };
+    assert_eq!(mode, both);
+
+    // Show Mode: the popped-out inspector reads the tab, and nothing changes it.
+    press(&mut s, Role::Button, strings::POP_OUT);
+    s.menu(strings::menu::VIEW, strings::menu::SHOW_MODE);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    assert!(greyed(&s, Role::CheckBox, strings::CROSSFADE));
+    assert!(greyed(&s, Role::TextInput, strings::CROSSFADE_TIME));
+    assert!(greyed(&s, Role::ComboBox, strings::CROSSFADE_OUT));
+    let ends = plot(&s, strings::CROSSFADE_IN);
+    let held = crossfade(&s, HOUSE);
+    s.drag(on_graph(ends, 0.0, 0.0), on_graph(ends, 0.3, 0.3));
+    s.settle();
+    s.click_at(on_graph(ends, 0.4, 0.6), PLAIN);
+    s.settle();
+    assert_eq!(crossfade(&s, HOUSE), held);
+    assert!(
+        s.h.query_by_role_and_label(Role::TextInput, strings::CROSSFADE_POINT_TIME)
+            .is_none()
+    );
+}
+
+#[test]
+fn several_playlists_that_differ_read_mixed_and_an_edit_keeps_each_cues_rest() {
+    let mut s = playlist_show();
+    // The second playlist of the show has its crossfade on already.
+    for (title, seconds, on) in [(HOUSE, "2", false), (INTERVAL, "5", true)] {
+        pick_row(&mut s, title, PLAIN);
+        press(&mut s, Role::Tab, "Playlist");
+        assert_eq!(ticked(&s, Role::CheckBox, strings::CROSSFADE), on);
+        if !on {
+            press(&mut s, Role::CheckBox, strings::CROSSFADE);
+        }
+        fill(&mut s, strings::CROSSFADE_TIME, seconds);
+    }
+    pick_row(&mut s, HOUSE, CONTROL);
+    press(&mut s, Role::Tab, "Playlist");
+    assert!(ticked(&s, Role::CheckBox, strings::CROSSFADE));
+    assert_eq!(field(&s, strings::CROSSFADE_TIME), "");
+    assert!(s.shows(strings::CROSSFADE_OUT), "no length for both");
+
+    // The curves are alike, so the graph is there, and a point goes into each.
+    choose(&mut s, strings::CROSSFADE_OUT, "Custom");
+    let out = plot(&s, strings::CROSSFADE_OUT);
+    s.click_at(on_graph(out, 0.4, 0.6), PLAIN);
+    s.settle();
+    for (title, seconds) in [(HOUSE, 2.0), (INTERVAL, 5.0)] {
+        let held = crossfade(&s, title);
+        assert_eq!(held.duration, seconds);
+        assert_eq!(held.fade_out.shape.points.len(), 1, "{title}");
+    }
+    assert!(
+        s.h.query_by_role_and_label(Role::TextInput, strings::CROSSFADE_POINT_TIME)
+            .is_none(),
+        "their times differ"
+    );
+    undo(&mut s);
+    assert!(crossfade(&s, INTERVAL).fade_out.shape.points.is_empty());
+    assert!(crossfade(&s, HOUSE).fade_out.shape.points.is_empty());
+
+    // One off and one on: mixed, a click turns both on. Curves that differ draw no graph.
+    pick_row(&mut s, INTERVAL, PLAIN);
+    choose(&mut s, strings::CROSSFADE_IN, "Custom");
+    press(&mut s, Role::CheckBox, strings::CROSSFADE);
+    pick_row(&mut s, HOUSE, CONTROL);
+    let tick =
+        s.h.get_by_role_and_label(Role::CheckBox, strings::CROSSFADE);
+    assert_eq!(
+        tick.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "a mixed box is ticked for a reader"
+    );
+    assert!(greyed(&s, Role::TextInput, strings::CROSSFADE_TIME));
+    press(&mut s, Role::CheckBox, strings::CROSSFADE);
+    assert!(crossfade(&s, HOUSE).on && crossfade(&s, INTERVAL).on);
+    assert!(
+        s.h.query_by_role_and_label(Role::Image, strings::CROSSFADE_OUT)
+            .is_none()
+    );
+}
+
+/// The drawings in the status column of the row titled `title`, by their names.
+fn marks(s: &Screen, title: &str) -> Vec<String> {
+    let row = s.row(title);
+    let column = Rect::from_min_size(row.left_top(), egui::vec2(48.0, row.height()));
+    let textures = s.h.ctx.tex_manager();
+    let textures = textures.read();
+    let shapes = s.h.output().shapes.iter();
+    shapes
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Mesh(m) if column.contains(m.calc_bounds().center()) => textures
+                .meta(m.texture_id)
+                .and_then(|t| t.name.strip_prefix("icon "))
+                .and_then(|name| name.split(' ').next())
+                .map(str::to_owned),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_mark(s: &Screen, title: &str, mark: &str) -> bool {
+    marks(s, title).iter().any(|m| m == mark)
+}
+
+#[test]
+fn narrow_window_and_the_crossfade_mark() {
+    let mut s = playlist_show();
+    // The child too short for its crossfade is broken while there is one, and says why.
+    let chime = "2.2 \u{b7} Chime";
+    let broken = format!("{chime}, broken");
+    s.until("the short cue is broken", |s| s.shows(&broken));
+    pick_row(&mut s, INTERVAL, PLAIN);
+    press(&mut s, Role::Tab, "Playlist");
+    press(&mut s, Role::CheckBox, strings::CROSSFADE);
+    s.until("the short cue heals", |s| !s.shows(&broken));
+    press(&mut s, Role::CheckBox, strings::CROSSFADE);
+    s.until("the short cue is broken again", |s| s.shows(&broken));
+    let at = s.row(chime).left_center() + egui::vec2(14.0, 0.0);
+    s.h.hover_at(at);
+    for _ in 0..45 {
+        s.frame();
+    }
+    assert!(s.shows("shorter than its playlist"), "the tooltip says why");
+    pick_row(&mut s, HOUSE, PLAIN);
+    press(&mut s, Role::CheckBox, strings::CROSSFADE);
+
+    // Least window, and popped out: the parts stay apart and inside.
+    s.h.set_size(MIN_SIZE);
+    s.settle();
+    let window = s.h.ctx.content_rect();
+    let names = [
+        (Role::CheckBox, strings::PLAYLIST_LOOP),
+        (Role::Button, strings::CROSSFADE_RESET),
+        (Role::ComboBox, strings::CROSSFADE_IN),
+        (Role::Image, strings::CROSSFADE_OUT),
+    ];
+    let apart = |s: &Screen| {
+        let graph = widget(s, Role::Image, strings::CROSSFADE_OUT);
+        for (role, name) in &names[..3] {
+            let at = widget(s, *role, name);
+            assert!(window.contains_rect(at), "{name} {at:?}");
+            assert!(!at.intersects(graph), "{name} under the graph");
+        }
+        assert!(window.contains_rect(graph.shrink(HANDLES)));
+        assert!(graph.width() > 200.0 && graph.height() > 80.0, "{graph:?}");
+    };
+    apart(&s);
+    press(&mut s, Role::Button, strings::POP_OUT);
+    apart(&s);
+    press(&mut s, Role::Button, strings::POP_IN);
+    s.settle();
+    s.h.set_size(egui::vec2(1400.0, 900.0));
+    s.settle();
+
+    // As short as the inspector goes, the rows close up and a chosen point's fields are not cut off.
+    pick_row(&mut s, HOUSE, PLAIN);
+    press(&mut s, Role::Tab, "Playlist");
+    let tab = widget(&s, Role::Tab, "Playlist");
+    let edge = egui::pos2(700.0, tab.top() - 4.0);
+    s.drag(edge, edge + egui::vec2(0.0, 300.0));
+    assert!(widget(&s, Role::Tab, "Playlist").top() > tab.top() + 100.0);
+    choose(&mut s, strings::CROSSFADE_OUT, "Custom");
+    let line = widget(&s, Role::Image, strings::CROSSFADE_OUT).shrink(HANDLES);
+    s.click_at(on_graph(line, 0.4, 0.6), PLAIN);
+    s.settle();
+    let at = widget(&s, Role::TextInput, strings::CROSSFADE_POINT_TIME);
+    let bottom = widget(&s, Role::Button, strings::action(Action::ToggleInspector));
+    assert!(
+        at.bottom() <= bottom.top(),
+        "{at:?} under the footer {bottom:?}"
+    );
+    s.h.set_size(egui::vec2(1400.0, 900.0));
+    s.settle();
+
+    // GO: at 8.5 s the first child falls under the second.
+    let (first, second) = ("1.1 \u{b7} Slow air", "1.2 \u{b7} March");
+    pick_row(&mut s, HOUSE, PLAIN);
+    s.click("GO");
+    s.advance(5.0);
+    s.until("the first child", |s| s.shows(&format!("{first}, playing")));
+    assert!(!has_mark(&s, first, "state-crossfading"));
+    s.advance(3.5);
+    let falling = format!("{first}, playing, crossfading out");
+    s.until("the crossfade", |s| s.shows(&falling));
+    assert!(
+        has_mark(&s, first, "state-crossfading"),
+        "{:?}",
+        marks(&s, first)
+    );
+    assert!(!has_mark(&s, second, "state-crossfading"));
+    assert!(s.shows(&format!("{second}, playing")));
+
+    // The group closed and opened again: the mark is still there.
+    pick_row(&mut s, HOUSE, PLAIN);
+    s.key(PLAIN, Key::ArrowLeft);
+    s.settle();
+    assert!(!s.shows(&falling));
+    s.key(PLAIN, Key::ArrowRight);
+    s.settle();
+    assert!(has_mark(&s, first, "state-crossfading"));
+
+    // Paused, both say paused.
+    s.key(PLAIN, Key::P);
+    for title in [first, second] {
+        let paused = format!("{title}, paused");
+        s.until("paused", |s| s.shows(&paused));
+        assert!(
+            has_mark(&s, title, "state-paused"),
+            "{:?}",
+            marks(&s, title)
+        );
+        assert!(!has_mark(&s, title, "state-crossfading"));
+    }
 }

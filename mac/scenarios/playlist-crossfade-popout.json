@@ -1,0 +1,23 @@
+{
+  "about": "The Playlist tab in the popped-out inspector at the least size and large, with a point chosen; two playlists selected that differ.",
+  "show": "Playlist",
+  "media": {"media/a.wav": 10, "media/b.wav": 10, "media/c.wav": 10, "media/short.wav": 1},
+  "window": {"width": 1400, "height": 900},
+  "steps": [
+    {"select": "1"},
+    {"tab": "playlist"},
+    {"click": "playlist-crossfade"},
+    {"choose": "playlist-crossfade-out", "item": "Custom"},
+    {"focus": "inspector-window"},
+    {"resize": [600, 180]},
+    {"click": "playlist-crossfade-graph", "at": [0.4, 0.4]},
+    {"shot": "least"},
+    {"resize": [1300, 420]},
+    {"click": "playlist-crossfade-graph", "at": [0.4, 0.4]},
+    {"shot": "large"},
+    {"focus": "workspace"},
+    {"select": ["1", "2"]},
+    {"focus": "inspector-window"},
+    {"shot": "two-that-differ"}
+  ]
+}

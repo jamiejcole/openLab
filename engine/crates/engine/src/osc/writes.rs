@@ -6,9 +6,9 @@
 use openlab_core::protocol::WireCueState;
 use openlab_core::{
     ContinueMode, Crosspoint, Cue, CueId, CueKind, CueLevels, CueListId, CueOutput, CueProperty,
-    FillStyle, LevelLimits, LevelParam, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_PLAYBACK_RATE,
-    MIN_PLAYBACK_RATE, NetworkFadeType, NetworkNumberType, NetworkSend, PictureParam, PlayCount,
-    SILENCE_DB, TargetType, Workspace,
+    FillStyle, GroupMode, LevelLimits, LevelParam, MAX_CHANNELS, MAX_CUE_OUTPUTS,
+    MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, NetworkFadeType, NetworkNumberType, NetworkSend,
+    PictureParam, PlayCount, PlaylistCrossfade, SILENCE_DB, TargetType, Workspace,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -81,7 +81,22 @@ pub fn takes(ws: &Workspace, cue: &Cue, field: CueField) -> bool {
             matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
         }
         CueField::Rate | CueField::PreservePitch => cue.kind.playback_rate().is_some(),
+        CueField::PlaylistCrossfade | CueField::PlaylistCrossfadeDuration => {
+            playlist_crossfade(&cue.kind).is_some()
+        }
         _ => true,
+    }
+}
+
+/// The crossfade of a playlist group; `None` for any other cue.
+fn playlist_crossfade(kind: &CueKind) -> Option<&PlaylistCrossfade> {
+    match kind {
+        CueKind::Group {
+            mode: GroupMode::Playlist { .. },
+            crossfade,
+            ..
+        } => Some(crossfade),
+        _ => None,
     }
 }
 
@@ -305,6 +320,15 @@ pub fn outputs_of(ws: &Workspace, kind: &CueKind) -> usize {
 /// [`OscShow::worked_out`](super::OscShow::worked_out).
 pub fn worked_out(ws: &Workspace, id: CueId, field: CueField, to: Setting) -> Option<CueProperty> {
     let kind = &ws.find_cue(id)?.kind;
+    if let CueField::PlaylistCrossfade | CueField::PlaylistCrossfadeDuration = field {
+        let mut value = playlist_crossfade(kind)?.clone();
+        match (field, to) {
+            (CueField::PlaylistCrossfade, Setting::On(on)) => value.on = on,
+            (CueField::PlaylistCrossfadeDuration, Setting::Seconds(time)) => value.duration = time,
+            _ => return None,
+        }
+        return Some(CueProperty::Crossfade { value });
+    }
     let (key, value) = match (field, to) {
         (CueField::InfiniteLoop, Setting::On(on)) => {
             let count = match (own_loop(kind)?, on) {
@@ -418,6 +442,7 @@ pub fn switch(ws: &Workspace, cue: &Cue, field: CueField) -> Option<bool> {
             _ => return None,
         },
         CueField::InfiniteLoop => own_loop(&cue.kind)? == PlayCount::Endless,
+        CueField::PlaylistCrossfade => playlist_crossfade(&cue.kind)?.on,
         _ => return None,
     })
 }
@@ -453,6 +478,7 @@ pub fn value(ws: &Workspace, cue: &Cue, field: CueField) -> Option<Value> {
             json!(level(ws, &cue.kind, (0, output))?)
         }
         CueField::PreWait => json!(cue.pre_wait),
+        CueField::PlaylistCrossfadeDuration => json!(playlist_crossfade(&cue.kind)?.duration),
         CueField::PostWait => json!(cue.effective_post_wait()),
         CueField::FadeType
         | CueField::FadeFrom

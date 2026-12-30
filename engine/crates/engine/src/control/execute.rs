@@ -346,8 +346,14 @@ impl DocCx<'_> {
                     }
                     changes.push(change);
                 }
-                if matches!(action, Action::PlayheadChanged { .. }) {
+                if matches!(
+                    action,
+                    Action::PlayheadChanged { .. } | Action::PlaylistNextChanged { .. }
+                ) {
                     self.doc.primes_dirty = true;
+                }
+                if !*picture {
+                    self.doc.voices.follow_cross(action, now, floor);
                 }
                 match (picture, group) {
                     (false, Some(group)) if *held => {
@@ -375,11 +381,14 @@ impl DocCx<'_> {
                 self.picture_action(action, &mut fx);
             }
         }
+        // Before the plays, so none is seen at full level ahead of its rise.
+        self.cross_pictures();
         // A picture or sound whose cue's action is over in this call ends with the others its
         // stops took: held with the call's sequence, if it starts pictures.
         self.end_pictures(actions);
         self.end_sounds(actions, &mut fx);
         self.end_sequence(&mut fx);
+        self.doc.voices.end_crosses(self.doc.model.engine());
         for action in actions {
             match action {
                 Action::SetArmed { cue, armed: value } => {

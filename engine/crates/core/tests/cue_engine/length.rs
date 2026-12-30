@@ -284,6 +284,7 @@ fn a_playlist_moves_on_on_the_end_sample() {
     let playlist = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: false,
                 shuffle: false,
@@ -357,6 +358,7 @@ fn a_group_and_a_playlist_do_not_wait_for_a_tail() {
     let list = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: false,
                 shuffle: false,

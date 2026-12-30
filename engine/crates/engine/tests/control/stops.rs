@@ -521,6 +521,7 @@ fn the_log_has_the_stops_of_a_group_and_its_child_that_are_shown_broken_at_rest(
         let mut child = audio(1, &path, 0);
         child.continue_mode = mode;
         let kind = CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![child],
         };

@@ -14,7 +14,14 @@ use openlab_core::*;
 use ContinueMode::{AutoContinue as AC, AutoFollow as AF, DoNotContinue as DNC};
 
 fn grp(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 fn playlist(loop_: bool) -> GroupMode {

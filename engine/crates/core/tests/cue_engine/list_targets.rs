@@ -199,7 +199,14 @@ fn a_cue_inside_a_group_of_the_list_it_stops_goes_with_the_group_if_that_runs() 
     let mode = GroupMode::StartFirstAndGoToNext;
     let ws = workspace(vec![
         wait(1, 9.0),
-        cue(10, CueKind::Group { mode, children }),
+        cue(
+            10,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        ),
     ]);
     let mut by_group = rig(ws.clone());
     by_group.start(0, 1);
@@ -1071,6 +1078,7 @@ fn only_what_comes_round_is_cut() {
     let cycle = cue(
         1,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::StartFirstAndGoToNext,
             children: vec![pause, start_at(11, id(10))],
         },

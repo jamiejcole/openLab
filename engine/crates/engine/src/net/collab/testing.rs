@@ -65,7 +65,11 @@ pub(super) fn memo(n: u128) -> Cue {
 pub(super) fn group(n: u128, children: Vec<Cue>) -> Cue {
     let mode = GroupMode::Timeline;
     Cue {
-        kind: CueKind::Group { mode, children },
+        kind: CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
         ..memo(n)
     }
 }

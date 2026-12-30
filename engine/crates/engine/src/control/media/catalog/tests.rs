@@ -925,6 +925,7 @@ fn random_command(
                 rng.below(2) == 0,
             );
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Timeline,
                 children: vec![inner],
             }
@@ -1129,6 +1130,7 @@ fn replaced_group(same_child_id: bool) {
     let group = |id: u128, child: Cue| Cue {
         id: CueId(uuid::Uuid::from_u128(id)),
         kind: CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![child],
         },
@@ -1198,6 +1200,7 @@ fn a_child_moved_out_of_a_re_added_group_in_the_same_edit_follows_its_new_file()
     let group = |id: u128, child: Cue| Cue {
         id: CueId(uuid::Uuid::from_u128(id)),
         kind: CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![child],
         },

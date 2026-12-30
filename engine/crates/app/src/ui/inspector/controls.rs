@@ -76,43 +76,6 @@ pub fn mode(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 )
                 .wrap(),
             );
-            if now != playlist {
-                return;
-            }
-            let playlist = |cue: &Cue| match cue.kind {
-                CueKind::Group {
-                    mode: GroupMode::Playlist { loop_, shuffle },
-                    ..
-                } => (loop_, shuffle),
-                _ => (false, false),
-            };
-            let looped = |c: &Cue| playlist(c).0;
-            if let Some(loop_) =
-                tick_sized(ui, chosen, strings::PLAYLIST_LOOP, Size::Regular, looped)
-            {
-                set(view, chosen, |cue| CueProperty::GroupMode {
-                    value: GroupMode::Playlist {
-                        loop_,
-                        shuffle: playlist(cue).1,
-                    },
-                });
-            }
-            let shuffled = |c: &Cue| playlist(c).1;
-            let shuffle = tick_sized(
-                ui,
-                chosen,
-                strings::PLAYLIST_SHUFFLE,
-                Size::Regular,
-                shuffled,
-            );
-            if let Some(shuffle) = shuffle {
-                set(view, chosen, |cue| CueProperty::GroupMode {
-                    value: GroupMode::Playlist {
-                        loop_: playlist(cue).0,
-                        shuffle,
-                    },
-                });
-            }
         });
     });
 }

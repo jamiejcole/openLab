@@ -41,13 +41,16 @@ enum InspectorTabs {
 
     /// The tabs of `cue` as it is now. A Video cue has Levels, Trim and effects tabs, where an Audio cue has
     /// them, only while its probed movie has sound (QLab 5 manual p. 214); a Fade aimed at a Video cue has its
-    /// Levels tab only while that cue has sound (p. 242), and a Geometry tab after it (p. 242).
+    /// Levels tab only while that cue has sound (p. 242), and a Geometry tab after it (p. 242). A Group has a
+    /// Playlist tab only in that mode (p. 142).
     /// `find`: how its target is found, for a caller that asks for many cues (nil: searched for in the show).
     static func ids(
         for cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration], find: ((ModelID) -> Cue?)? = nil
     ) -> [String] {
         var ids = ids(forKind: cue.kindType)
         switch cue.kindType {
+        case "group":
+            if cue.isPlaylist { ids.append("playlist") }
         case "video":
             if cue.sounds(media[cue.id]) { ids += ["levels", "trim", "audioFx"] }
             ids.append("videoFx")

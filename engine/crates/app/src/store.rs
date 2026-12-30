@@ -13,8 +13,8 @@ use openlab_core::protocol::{
     MAX_STANDBY_LISTS, MediaCopyReport, Mover, OutputMeter, PatchLiveLevel, PersonSelection,
     ProgressItem, RemoteShowState, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
     Standby, StandbyHead, SystemStatus, TimecodeInputState, TimecodeInputStatus, TransportAction,
-    Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored, WireProblem, WireWait,
-    WireWarning,
+    Upsert, WaitProgress, WireBrokenReason, WireCrossfade, WireCueState, WireGoIgnored,
+    WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
@@ -141,6 +141,8 @@ pub struct Store {
     states: HashMap<CueId, RunState>,
     /// The cues that have ended and still sound: their effects ring on. None of them runs.
     tailing: HashSet<CueId>,
+    /// The cues falling in their playlist's crossfade; told with a cue's state, whose next one ends it.
+    crossfading_out: HashSet<CueId>,
     /// Where a cue stood when it last ended, until it starts again. The engine says that its
     /// effects ring on a moment after it says that it ended.
     tail_stands: HashMap<CueId, ProgressItem>,
@@ -288,6 +290,7 @@ impl Store {
             document: snapshot.document,
             states: HashMap::new(),
             tailing: HashSet::new(),
+            crossfading_out: HashSet::new(),
             tail_stands: HashMap::new(),
             effects: None,
             started: HashMap::new(),
@@ -346,6 +349,12 @@ impl Store {
             .cue_states
             .iter()
             .filter(|e| e.tailing)
+            .map(|e| e.cue)
+            .collect();
+        store.crossfading_out = snapshot
+            .cue_states
+            .iter()
+            .filter(|e| e.crossfade == Some(WireCrossfade::Out))
             .map(|e| e.cue)
             .collect();
         store.states = snapshot
@@ -609,6 +618,16 @@ impl Store {
             && matches!(run.state, WireCueState::Idle | WireCueState::Loaded)
     }
 
+    /// The cue plays on its way out of its playlist's crossfade. Paused or stopped there, it says
+    /// that instead.
+    pub fn is_crossfading_out(&self, cue: CueId) -> bool {
+        self.crossfading_out.contains(&cue)
+            && matches!(
+                self.state(cue).state,
+                WireCueState::Running | WireCueState::Fading | WireCueState::PostWaiting
+            )
+    }
+
     /// The cue is being previewed: a press does not preview it again. One a panic is fading out can
     /// be.
     pub fn is_previewing(&self, cue: CueId) -> bool {
@@ -795,6 +814,7 @@ impl Store {
         self.heads_asked.clear();
         self.presses.clear();
         self.tailing.clear();
+        self.crossfading_out.clear();
         self.tail_stands.clear();
         self.states.retain(|_, run| !is_active(run.state));
         self.started.clear();
@@ -1113,8 +1133,14 @@ impl Store {
                 state,
                 reason,
                 tailing,
+                crossfade,
             } => {
                 set(&mut self.tailing, cue, tailing);
+                set(
+                    &mut self.crossfading_out,
+                    cue,
+                    crossfade == Some(WireCrossfade::Out),
+                );
                 if !is_active(state) {
                     self.started.remove(&cue);
                 } else if !is_active(self.state(cue).state) {

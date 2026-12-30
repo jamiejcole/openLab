@@ -156,16 +156,18 @@ fn fade(n: u128, to: f64, seconds: f64) -> Cue {
     c
 }
 
-/// A movie (`m4a`: its sound is real) or a still, as its name says, once its file is not gated.
+/// A movie (`m4a`: its sound is real, 1 s; `mp4`: 4 s) or a still, as its name says, once its file is
+/// not gated.
 pub(crate) fn probe(path: &Path) -> Result<ProbeReport, openlab_audio::MediaError> {
     gated_open(path);
-    if path.extension().is_some_and(|e| e == "m4a") {
+    let named = |name: &str| path.extension().is_some_and(|e| e == name);
+    if named("m4a") || named("mp4") {
         return Ok(ProbeReport::Video {
             codec: VideoCodec::H264,
             width: 64,
             height: 64,
             fps: 25.0,
-            duration: 1.0,
+            duration: if named("mp4") { 4.0 } else { 1.0 },
         });
     }
     Ok(ProbeReport::Still {
@@ -296,7 +298,7 @@ impl Rig {
     }
 
     /// The stage host crashes, and the next is up.
-    fn crash(&mut self) {
+    pub(crate) fn crash(&mut self) {
         let before = self.hellos();
         self.s.control_mut().hang_stage_host();
         let gate = self.gate.clone();
@@ -333,7 +335,7 @@ impl Rig {
     }
 
     /// Every message written to the stage host that is up, `hello` first.
-    fn sent(&mut self) -> Vec<ToStage> {
+    pub(crate) fn sent(&mut self) -> Vec<ToStage> {
         self.markers += 1;
         let picture = (1 << 52) + self.markers;
         self.s
@@ -1434,7 +1436,14 @@ fn pictures_started_on_one_sample_lie_in_list_order() {
     let plain = PictureLook::default;
     let group = |children| {
         let mode = openlab_core::GroupMode::Timeline;
-        cue(10, CueKind::Group { mode, children })
+        cue(
+            10,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )
     };
     for how in ["standing by", "edited standing by", "read last"] {
         let late = file("png", b"a still");
@@ -1719,6 +1728,7 @@ fn a_movies_picture_is_where_its_sound_is_after_any_seeks_pauses_and_resumes() {
 #[test]
 fn a_playlists_preview_shows_its_text_cues_on_their_stage() {
     let kind = CueKind::Group {
+        crossfade: Default::default(),
         mode: openlab_core::GroupMode::Playlist {
             loop_: false,
             shuffle: false,
@@ -1761,7 +1771,14 @@ fn a_movie_paused_and_resumed_late_goes_on_with_its_sound() {
     second.kind.levels_mut().unwrap().crosspoints[0].output = 1;
     let group = |n, children| {
         let mode = GroupMode::Timeline;
-        cue(n, CueKind::Group { mode, children })
+        cue(
+            n,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )
     };
     let waits = (0..5_000).map(|n| cue(10_000 + n, CueKind::Wait { duration: 600.0 }));
     // Each moment: a crowd of cues is paused and resumed again and again, then the act on the movies.

@@ -8027,6 +8027,7 @@ fn five_video_cues_fired_together_start_in_step_when_one_is_still_opening() {
         10,
         CueKind::Group {
             mode: openlab_core::GroupMode::Timeline,
+            crossfade: Default::default(),
             children,
         },
     );
@@ -15691,6 +15692,7 @@ fn scene_change(first: &Path, second: &Path, sound: Option<&Path>) -> Workspace 
             n,
             CueKind::Group {
                 mode: openlab_core::GroupMode::Timeline,
+                crossfade: Default::default(),
                 children,
             },
         )
@@ -17938,4 +17940,169 @@ fn a_damaged_shows_effects_are_drawn_safely() {
         expect_state(&s, n, CueState::Running, "damaged effects");
         stop_at_once(&mut s, n);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A playlist that crossfades: its pictures rise and fall with their sound.
+
+/// How far an S-curve of a second from sample `from` is on `t`.
+fn risen(t: u64, from: u64) -> f64 {
+    let p = (t.saturating_sub(from) as f64 / f64::from(RATE)).min(1.0);
+    (1.0 - (p * std::f64::consts::PI).cos()) / 2.0
+}
+
+/// Cue 1, a playlist of `children` that crossfade over 1 s, S-curves both ways, "next" its second
+/// trigger.
+fn blended(children: Vec<Cue>) -> OfflineShow {
+    let mut playlist = cue(
+        1,
+        CueKind::Group {
+            crossfade: Box::new(openlab_core::PlaylistCrossfade {
+                on: true,
+                duration: 1.0,
+                ..Default::default()
+            }),
+            mode: openlab_core::GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            children,
+        },
+    );
+    playlist.second_trigger = openlab_core::SecondTrigger::PlayNext;
+    video_show(vec![playlist])
+}
+
+/// Red of the stage beside the text and in its background, and the background's blue there, each
+/// a share of full.
+fn mixed(s: &mut OfflineShow) -> [f64; 3] {
+    let read = colours(s, &[[0.1, 0.4], [0.35, 0.45]]);
+    let [[beside, ..], [under, _, text, _]] = read[..] else {
+        panic!("{read:?}")
+    };
+    [beside, under, text].map(|c| f64::from(c) / 255.0)
+}
+
+#[track_caller]
+fn drawn_as(s: &mut OfflineShow, want: [f64; 3], what: &str) {
+    let got = mixed(s);
+    let near = |(a, b): (&f64, f64)| (a - b).abs() < 0.025;
+    assert!(
+        got.iter().zip(want).all(near),
+        "{what}, on {}: {got:?}, not {want:?}\n{}",
+        s.now(),
+        seen(s)
+    );
+}
+
+/// Flow: a crossfading playlist of a movie with sound, a still of 5 s and a text on one stage → GO
+/// → picture and sound rise and fall together, no picture flashes at full as it arrives, and layers
+/// and places stay as set: the text, in its place on a lower layer, comes up under the still. It has
+/// no length of its own, so "next" ends it; "next" from a still with no duration crosses the same way.
+#[test]
+fn pictures_crossfade() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "a.mov", (125, 25), "pcm:2:48000");
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut film = sounding_cue(10, &movie);
+    if let CueKind::Video { geometry, .. } = &mut film.kind {
+        *geometry = stretched(5);
+    }
+    // The encoder's red.
+    let mut s = video_show(vec![film.clone()]);
+    let at = start(&mut s, 10);
+    run_to(&mut s, at + samples(0.5));
+    let red = mixed(&mut s)[0];
+    assert!(red > 0.8, "{red}");
+    let still = |n, duration| {
+        let mut still = placed_still(n, &png, stretched(5));
+        if let CueKind::Video { duration: d, .. } = &mut still.kind {
+            *d = duration;
+        }
+        still
+    };
+    let text = |n| {
+        let mut text = text_cue(n, "A");
+        if let CueKind::Text { geometry, .. } = &mut text.kind {
+            geometry.layer = 3;
+        }
+        text
+    };
+    let mut s = blended(vec![film, still(11, Some(5.0)), text(12)]);
+    let at = go(&mut s);
+    // The movie alone, from nothing.
+    for _ in 0..12 {
+        s.run(BLOCK);
+        let up = red * risen(s.now(), at);
+        drawn_as(&mut s, [up, up, 0.0], "the movie's first frames");
+    }
+    for tenth in 2..10 {
+        run_to(&mut s, at + samples(f64::from(tenth) / 10.0));
+        let up = red * risen(s.now(), at);
+        drawn_as(&mut s, [up, up, 0.0], "the movie rising");
+    }
+    // The still over the falling movie: two halves of one card leave the stage's black between.
+    let join = at + samples(4.0);
+    run_to(&mut s, join - BLOCK);
+    drawn_as(&mut s, [red, red, 0.0], "the movie alone");
+    let both = |t| {
+        let up = risen(t, join);
+        up + (1.0 - up) * (1.0 - up) * red
+    };
+    for step in (0..12).map(|n| n * BLOCK).chain((1..=10).map(|n| n * 800)) {
+        run_to(&mut s, join + step);
+        let red = both(s.now());
+        drawn_as(&mut s, [red, red, 0.0], "the still arriving");
+    }
+    // Its sound on the same curves: second `n` of its right channel is (n + 1) / 2048.
+    for t in [0.25, 0.5, 0.75, 2.5, 4.25, 4.5, 4.75] {
+        let on = at + samples(t);
+        let heard = f64::from(outputs_at(&s, on).1) * 2048.0 / (t.floor() + 1.0);
+        let want = risen(on, at) * (1.0 - risen(on, join));
+        assert!((heard - want).abs() < 0.02, "{t} s: {heard}, not {want}");
+    }
+    run_to(&mut s, join + samples(1.0) + 2 * BLOCK);
+    expect_state(&s, 10, CueState::Idle, "the movie is over");
+    assert_eq!(s.control().pictures_live(), 1, "and gone from the stage");
+    drawn_as(&mut s, [1.0, 1.0, 0.0], "the still alone");
+    // The text under it, in its own place.
+    let join = join + samples(4.0);
+    let under = |t| {
+        let up = risen(t, join);
+        [1.0 - up, 1.0 - up, up * up]
+    };
+    for step in (0..12).map(|n| n * BLOCK).chain([2000, 4000]) {
+        run_to(&mut s, join + step);
+        let want = under(s.now());
+        drawn_as(&mut s, want, "the text arriving");
+    }
+    // Another stage host takes it from there.
+    kill_stage_host(&mut s);
+    assert!(s.wait_for(|c| c.pictures_opened() == 2), "{}", seen(&s));
+    s.run(BLOCK);
+    let want = under(s.now());
+    drawn_as(&mut s, want, "after a relaunch");
+    run_to(&mut s, join + samples(1.0) + 2 * BLOCK);
+    drawn_as(&mut s, [0.0, 0.0, 1.0], "the text alone");
+    let next = start(&mut s, 1);
+    run_to(&mut s, next + samples(0.5));
+    let left = 1.0 - risen(s.now(), next);
+    drawn_as(&mut s, [0.0, 0.0, left], "the text falling");
+    run_to(&mut s, next + samples(1.0) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "the list is over");
+    drawn_as(&mut s, [0.0; 3], "nothing stays");
+
+    let mut s = blended(vec![still(11, None), text(12)]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(20.0));
+    drawn_as(&mut s, [1.0, 1.0, 0.0], "a still with no end");
+    let next = start(&mut s, 1);
+    for step in [0, BLOCK, 2 * BLOCK, 2000, 4000, 6000] {
+        run_to(&mut s, next + step);
+        let up = risen(s.now(), next);
+        drawn_as(&mut s, [1.0 - up, 1.0 - up, up * up], "next");
+    }
+    run_to(&mut s, next + samples(1.0) + 2 * BLOCK);
+    assert_eq!(s.control().pictures_live(), 1);
+    drawn_as(&mut s, [0.0, 0.0, 1.0], "the text alone");
 }

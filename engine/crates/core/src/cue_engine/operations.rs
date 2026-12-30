@@ -288,7 +288,7 @@ impl CueEngine {
                 && run.stop_end.is_none()
             {
                 let at = now.max(started).max(run.committed);
-                ring = run.may_ring() && !run.is_silent(at);
+                ring = run.may_ring() && !run.is_silent(at) && !run.has_fallen(at);
                 if ring {
                     self.leave_tail(cue, run.run, at, at);
                 }
@@ -363,7 +363,7 @@ impl CueEngine {
             (at.max(paused_at), since)
         };
         let offset = run.position(paused_at);
-        run.shift(at.saturating_sub(paused_at));
+        run.shift(at.saturating_sub(paused_at), at);
         let mut devamp = None;
         if let (Voice::Started { .. }, Phase::Action { .. }) = (run.voice, run.phase) {
             let voice_at = run.commit(at.max(now));

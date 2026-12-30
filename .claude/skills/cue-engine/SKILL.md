@@ -107,6 +107,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 ## References (read when)
 - `references/timing.md`: deadlines, lookahead, late starts, a list or cart started itself, per-voice monotonic commands, states, run ids, timer progress, timing equations, load-to-time, the operation and event tables, second-trigger options, feedback matching. Read for any timing, state or trigger change.
 - `references/groups-playhead.md`: group action, modes, playlist, halted playlist, random, child started on its own, group operations, GO, double-GO, playhead, stepping. Read for group, GO or playhead work.
+- `references/crossfade.md`: a playlist that crossfades: rise, fall and join, which child leaves, next by hand, lengths, what is told. Read for playlist, `CrossVoice` or group-length code.
 - `references/kinds.md`: control cues, cues aimed at a cue list or cart, GoTo, Target, Arm/Disarm, Devamp, Wait/Memo, Network cue semantics, `display_name`. Read when touching a cue kind's action.
 - `references/fade-levels.md`: Fade cues and live level edits on playing cues, volume limits, edit takeover, live values, duck or boost others. Read for Fade, duck or level code.
 - `references/effects.md`: tails (what effects sound after their cue), Stop against Hard Stop, Fades of effects, edits of a playing cue's effects. Read for any path that stops a voice, or that touches effects.

@@ -338,6 +338,128 @@ fn fade_curve_shapes_and_domains_convert_and_out_of_range_ones_become_the_defaul
     assert_eq!(notes, [("1", 0), ("2", 1), ("3", 1), ("4", 2), ("5", 1)]);
 }
 
+/// A fade object as QLab stores a playlist crossfade's fall or rise: the shape `key`, its points
+/// with the ends included.
+fn fade_object(a: &mut Archive, key: &str, kind: i64, points: &[(f64, f64)]) -> V {
+    let entries: Vec<V> = points
+        .iter()
+        .map(|(t, v)| a.object("FadeShapeEntry", &[("t", V::Real(*t)), ("v", V::Real(*v))]))
+        .collect();
+    let entries = a.array(&entries);
+    let shape = a.object(
+        "FadeShape",
+        &[
+            ("type", V::Int(kind)),
+            ("curveParameter", V::Real(1.0)),
+            ("shapeEntries", entries),
+        ],
+    );
+    let shapes = a.object("FadeShapesFunction", &[(key, shape)]);
+    a.object("FadeFunction", &[("shapes", shapes)])
+}
+
+/// A playlist (or a group of another `mode`) with QLab's crossfade keys.
+fn blended(a: &mut Archive, n: &str, mode: i64, time: f64, out: V, rise: V) -> V {
+    let number = a.string(n);
+    let cues = a.array(&[]);
+    qcue(
+        a,
+        "GroupCue",
+        n,
+        &[
+            ("number", number),
+            ("groupMode", V::Int(mode)),
+            ("playlistCrossfade", V::Bool(true)),
+            ("playlistCrossfadeDuration", V::Real(time)),
+            ("playlistOutFade", out),
+            ("playlistInFade", rise),
+            ("cues", cues),
+        ],
+    )
+}
+
+/// A playlist's crossfade comes over whole and stays through a save and a reopen; what cannot be
+/// held is the default, with a note.
+#[test]
+fn save_reopen_import() {
+    let file = one_list(|a| {
+        let out = [(0.25, 1.0), (0.5, 0.4), (0.75, 0.0)];
+        let out = fade_object(a, "downShape", 3, &out);
+        let rise = [(0.0, 0.0), (0.5, 0.2), (0.8, 1.0)];
+        let rise = fade_object(a, "upShape", 0, &rise);
+        let whole = blended(a, "1", 6, 5.0, out, rise);
+        // A time below none, ends the wrong way round, a shape type openLab does not have.
+        let out = fade_object(a, "downShape", 1, &[(0.9, 1.0), (0.1, 0.0)]);
+        let rise = fade_object(a, "upShape", 7, &[(0.0, 0.0), (1.0, 1.0)]);
+        let bad = blended(a, "2", 6, -1.0, out, rise);
+        // What is not a fade object at all.
+        let (out, rise) = (a.string("junk"), V::Int(4));
+        let junk = blended(a, "3", 6, f64::NAN, out, rise);
+        // A timeline group keeps nothing of it.
+        let (out, rise) = (a.string("junk"), V::Int(4));
+        let timeline = blended(a, "4", 3, -1.0, out, rise);
+        vec![whole, bad, junk, timeline]
+    });
+    let import = read(&file).unwrap();
+    let text = save_show(&import.workspace).unwrap();
+    let reopened = load_show(&text).unwrap();
+    assert_eq!(reopened.warnings, vec![]);
+    let of = |n: &str| match &by_number(&reopened.workspace, n).kind {
+        CueKind::Group { crossfade, .. } => (**crossfade).clone(),
+        other => panic!("{other:?}"),
+    };
+    let side = |kind, t, v, start, end| CrossfadeSide {
+        shape: CurveShape {
+            kind,
+            parameter: 1.0,
+            points: vec![CurvePoint { t, v }],
+        },
+        start,
+        end,
+    };
+    assert_eq!(
+        of("1"),
+        PlaylistCrossfade {
+            on: true,
+            duration: 5.0,
+            fade_out: side(CurveType::Linear, 0.5, 0.4, 0.25, 0.75),
+            fade_in: side(CurveType::Custom, 0.625, 0.2, 0.0, 0.8),
+        }
+    );
+    let on = |duration| PlaylistCrossfade {
+        on: true,
+        duration,
+        ..PlaylistCrossfade::default()
+    };
+    assert_eq!(of("2"), on(0.0));
+    assert_eq!(of("3"), on(DEFAULT_CROSSFADE_SECONDS));
+    assert_eq!(of("4"), PlaylistCrossfade::default());
+    let notes = |n: &str| -> Vec<&str> {
+        (import.report.notes.iter())
+            .filter(|x| x.number == n && x.kind == QlabNoteKind::Crossfade)
+            .map(|x| x.detail.as_str())
+            .collect()
+    };
+    assert_eq!(notes("1"), Vec::<&str>::new());
+    assert_eq!(
+        notes("2"),
+        [
+            "Its crossfade time was out of range, so it is 0 s.",
+            "Its crossfade's fall begins and ends the wrong way round, so it takes the whole time.",
+            "Its crossfade's rise curve could not be read, so it is the S-curve.",
+        ]
+    );
+    assert_eq!(
+        notes("3"),
+        [
+            "Its crossfade time could not be read, so it is 3 s.",
+            "Its crossfade's fall curve could not be read, so it is the S-curve.",
+            "Its crossfade's rise curve could not be read, so it is the S-curve.",
+        ]
+    );
+    assert_eq!(notes("4"), Vec::<&str>::new());
+}
+
 /// A Fade's rotation type (QLab OSC rotationType: 0 3D, 1 to 3 an axis) and fade type (2 a
 /// path): an axis maps to that axis; 3D with no quaternion is upright; 3D with a quaternion, whose
 /// stored form openLab does not read, keeps the turn about Z with a note; a file with no rotation
@@ -588,6 +710,7 @@ fn deleting_a_groups_child_leaves_the_group_and_targets_to_it_become_none() {
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![cue(11, CueKind::Memo), cue(12, CueKind::Memo)],
         },
@@ -1139,7 +1262,7 @@ fn group_modes_continue_modes_and_triggers_convert() {
             .report
             .notes
             .iter()
-            .any(|n| n.number == "G6" && n.kind == QlabNoteKind::Crossfade)
+            .all(|n| n.kind != QlabNoteKind::Crossfade)
     );
 
     assert_eq!(

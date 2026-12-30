@@ -334,6 +334,7 @@ fn an_edit_during_a_group_fade_out_and_stop_stops_no_child() {
     let group = cue(
         1,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![sound(4), sound(5)],
         },
@@ -432,6 +433,7 @@ fn a_relative_group_fade_after_an_edit_moves_the_edited_level() {
     let group = cue(
         1,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![sound(4)],
         },

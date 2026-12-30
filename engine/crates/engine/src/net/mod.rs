@@ -29,6 +29,9 @@ pub use osc::{
     Members, OscConfig, OscListenerStats, OscPorts, OscServer, OscState, TAP_QUEUE, WorkspacePorts,
 };
 pub(crate) use osc_mirror::access_in_force;
+/// OSC's copy of a show, for a test that asks it as the listeners do.
+#[cfg(feature = "test-support")]
+pub use osc_mirror::{Mirror, MirrorShow};
 pub use own_addresses::OwnAddresses;
 pub(crate) use own_addresses::OwnCopy;
 pub use relaunch::{AppProcess, ProcessNameFn, Relaunch, RelaunchFn};

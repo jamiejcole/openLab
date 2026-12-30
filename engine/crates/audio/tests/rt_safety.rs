@@ -993,6 +993,92 @@ fn the_duck_cap_bounds_a_boost_while_master_and_duck_cross() {
     assert_eq!(ctl.faults(), 0);
 }
 
+/// The rise and the fall of a playlist's blend: each on its curve to the sample, multiplied where
+/// they overlap and with the master, never above 1.0, on curves of their own though four Fade cues
+/// hold every slot the voice's gains share; without a jump where a curve is taken over by another;
+/// a new voice of the slot has neither. No allocation.
+#[test]
+fn a_playlists_rise_and_fall_follow_their_curves_and_multiply_without_allocating() {
+    let (mut ctl, mut r) = setup(config(1));
+    let set = |target, gain, frames, curve| CommandKind::Ramp {
+        voice: VoiceId(1),
+        target,
+        gain,
+        fade: Fade::new(frames, curve),
+    };
+    start(&mut ctl, 0, 1, source(&[1.0; 9000]), 1);
+    // From silence on the start sample; the fall comes before the rise is over.
+    ctl.send(0, set(GainTarget::PlaylistRise, 0.0, 0, Curve::Linear));
+    ctl.send(0, set(GainTarget::PlaylistRise, 5.0, 2000, Curve::SCurve));
+    ctl.send(
+        1000,
+        set(GainTarget::PlaylistFall, 0.0, 2000, Curve::SCurve),
+    );
+    ctl.send(500, set(GainTarget::Master, 0.5, 0, Curve::Linear));
+    let mut out = vec![0.0; 3500];
+    no_alloc(|| r.render_into(&mut out, &[64, 333, 1024, 7]));
+    assert_eq!(out[0], 0.0);
+    let s = |t: f64| Curve::SCurve.shape(t);
+    for (k, x) in out.iter().enumerate().skip(1000).take(2001) {
+        let want = 0.5 * s(k as f64 / 2000.0) * (1.0 - s((k as f64 - 1000.0) / 2000.0));
+        assert!((f64::from(*x) - want).abs() < 2e-6, "{k}: {x}");
+    }
+    assert!((out[1000] - 0.25).abs() < 1e-6, "half way: {}", out[1000]);
+    assert!(out[3000..].iter().all(|x| *x == 0.0));
+
+    // Its own curves beside those of four Fade cues, and a new one in the middle of another.
+    let point = GainTarget::Crosspoint {
+        input: 0,
+        output: 0,
+    };
+    let four = [
+        (GainTarget::Input(0), 0.999),
+        (GainTarget::CueOutput(0), 0.999),
+        (point, 0.999),
+        (GainTarget::Master, 0.499),
+    ];
+    for (i, g) in four.into_iter().enumerate() {
+        let shape = bent(0.2 + 0.15 * i as f64, ShapeDomain::Linear);
+        ctl.send(3500, shaped(1, vec![g], 5000, shape));
+    }
+    let (up, down) = (
+        bent(0.9, ShapeDomain::Linear),
+        bent(0.7, ShapeDomain::Linear),
+    );
+    ctl.send(3500, set(GainTarget::PlaylistRise, 0.0, 0, Curve::Linear));
+    ctl.send(3500, set(GainTarget::PlaylistFall, 1.0, 0, Curve::Linear));
+    let rise = vec![(GainTarget::PlaylistRise, 1.0)];
+    ctl.send(4000, shaped(1, rise, 1000, up));
+    let fall = vec![(GainTarget::PlaylistRise, 0.0)];
+    ctl.send(4400, shaped(1, fall, 1000, down));
+    let mut out = vec![0.0; 2500];
+    no_alloc(|| r.render_into(&mut out, &[16, 250]));
+    assert_eq!(ctl.shapeless_ramps(), 0);
+    let want = |k: u64| match k {
+        ..=4400 => up.value(0.0, 1.0, k - 4000, 1000),
+        _ => down.value(up.value(0.0, 1.0, 400, 1000), 0.0, k - 4400, 1000),
+    };
+    // The other gains come to about 0.5.
+    for k in 4000..=5400 {
+        let (got, want) = (out[k - 3500], 0.5 * want(k as u64));
+        assert!((got - want).abs() < 3e-3, "frame {k}: {got}, not {want}");
+    }
+
+    // The next voice of the slot has neither.
+    ctl.send(
+        6000,
+        CommandKind::StopVoice {
+            voice: VoiceId(1),
+            fade: Fade::NONE,
+        },
+    );
+    start(&mut ctl, 6100, 2, source(&[1.0; 100]), 1);
+    let mut out = vec![0.0; 300];
+    no_alloc(|| r.render_into(&mut out, &[300]));
+    assert!(out[100..200].iter().all(|x| *x == 1.0));
+    assert_eq!((ctl.faults(), ctl.leaked_returns()), (0, 0));
+}
+
 /// A Fade cue curve with one control point at `(0.5, v)` on both sides (straight lines).
 fn bent(v: f64, domain: ShapeDomain) -> FadeShape {
     bent_as(ShapeKind::Linear, v, domain)

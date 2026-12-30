@@ -121,6 +121,7 @@ fn snapshot() -> Snapshot {
             cue(11, kind)
         }]),
         cue_states: vec![CueStateEntry {
+            crossfade: Some(WireCrossfade::Out),
             cue: cue_id(10),
             state: WireCueState::Running,
             reason: None,
@@ -307,6 +308,11 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             },
         ),
         ("revert_fade", TransportAction::RevertFade { cue: c }),
+        ("playlist_next", TransportAction::PlaylistNext { cue: c }),
+        (
+            "playlist_previous",
+            TransportAction::PlaylistPrevious { cue: c },
+        ),
         (
             "playhead_next_sequence",
             TransportAction::PlayheadNextSequence { list: list() },
@@ -1622,6 +1628,20 @@ fn fixtures() -> Vec<(String, Sample)> {
             }),
         );
     }
+    // A playlist's crossfade, every part of it away from its default.
+    add(
+        "command_set_crossfade",
+        client(ClientMessage::Command {
+            id: rid(3),
+            command: Box::new(Command::SetCueProperty {
+                id: cue_id(12),
+                property: CueProperty::Crossfade {
+                    value: sample_crossfade(),
+                },
+            }),
+            coalesce: Some("crossfade".into()),
+        }),
+    );
     // A cue's effects: the whole list, and one edit of every kind.
     let effect_properties = std::iter::once((
         "effects".to_owned(),
@@ -2433,10 +2453,24 @@ fn fixtures() -> Vec<(String, Sample)> {
         server(ServerMessage::Runtime {
             seq: 43,
             changes: vec![RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: cue_id(10),
                 state: WireCueState::Idle,
                 reason: None,
                 tailing: true,
+            }],
+        }),
+    );
+    add(
+        "runtime_state_crossfading_out",
+        server(ServerMessage::Runtime {
+            seq: 43,
+            changes: vec![RuntimeChange::CueState {
+                cue: cue_id(10),
+                state: WireCueState::Running,
+                reason: None,
+                tailing: false,
+                crossfade: Some(WireCrossfade::Out),
             }],
         }),
     );
@@ -2446,12 +2480,14 @@ fn fixtures() -> Vec<(String, Sample)> {
             seq: 43,
             changes: vec![
                 RuntimeChange::CueState {
+                    crossfade: Default::default(),
                     cue: cue_id(10),
                     state: WireCueState::Broken,
                     reason: Some(WireBrokenReason::DeviceLost),
                     tailing: false,
                 },
                 RuntimeChange::CueState {
+                    crossfade: Default::default(),
                     cue: cue_id(11),
                     state: WireCueState::PreWaiting,
                     reason: None,
@@ -3948,12 +3984,14 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::StartList { .. }
             | TransportAction::ListTriggerReleased { .. }
             | TransportAction::RevertFade { .. }
+            | TransportAction::PlaylistNext { .. }
+            | TransportAction::PlaylistPrevious { .. }
             | TransportAction::Preview { .. }
             | TransportAction::StopPreview { .. }
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 31);
+    assert_eq!(all_actions().len(), 33);
     assert_eq!(all_requests().len(), 79);
 }
 
@@ -4988,6 +5026,7 @@ fn engine_actions_map_to_runtime_changes() {
             at: 5
         }),
         Some(RuntimeChange::CueState {
+            crossfade: Default::default(),
             cue: c,
             state: WireCueState::PostWaiting,
             reason: None,
@@ -5056,10 +5095,26 @@ fn engine_actions_map_to_runtime_changes() {
             at: 0
         }),
         Some(RuntimeChange::CueState {
+            crossfade: Default::default(),
             cue: c,
             state: engine.state(c).into(),
             reason: None,
             tailing: true,
+        })
+    );
+    // So does whether it falls in a crossfade, which is the engine's to say: it does not.
+    assert_eq!(
+        map(Action::CrossfadeChanged {
+            cue: c,
+            out: false,
+            at: 0
+        }),
+        Some(RuntimeChange::CueState {
+            crossfade: None,
+            cue: c,
+            state: engine.state(c).into(),
+            reason: None,
+            tailing: false,
         })
     );
     assert_eq!(
@@ -5234,7 +5289,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 39;
+const ENGINE_PROBLEM_COUNT: usize = 40;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -5276,6 +5331,7 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::EffectMissing { .. } => 36,
         CueProblem::ContinueInTimeline => 37,
         CueProblem::NetworkTextInvalid { .. } => 38,
+        CueProblem::ShorterThanCrossfade => 39,
     }
 }
 
@@ -5320,6 +5376,7 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::EffectMissing { .. } => 36,
         WireProblem::ContinueInTimeline => 37,
         WireProblem::NetworkTextInvalid { .. } => 38,
+        WireProblem::ShorterThanCrossfade => 39,
     }
 }
 
@@ -5900,6 +5957,10 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             CueProblem::ContinueInTimeline,
             WireProblem::ContinueInTimeline,
         ),
+        (
+            CueProblem::ShorterThanCrossfade,
+            WireProblem::ShorterThanCrossfade,
+        ),
         (CueProblem::NoStage, WireProblem::NoStage),
         (CueProblem::NoPatch, WireProblem::NoPatch),
         (
@@ -6415,6 +6476,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
         add(
             &name,
             runtime(vec![RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: c,
                 state,
                 reason: None,
@@ -6425,6 +6487,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     for (_, reason) in reason_table() {
         let name = format!("runtime_state_broken_{}", tag(&reason));
         let change = RuntimeChange::CueState {
+            crossfade: Default::default(),
             cue: c,
             state: WireCueState::Broken,
             reason: Some(reason),
@@ -6436,6 +6499,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     add(
         "runtime_state_paused_device_lost",
         runtime(vec![RuntimeChange::CueState {
+            crossfade: Default::default(),
             cue: c,
             state: WireCueState::Paused,
             reason: Some(WireBrokenReason::DeviceLost),
@@ -6704,6 +6768,32 @@ fn model_commands() -> Vec<(String, Command)> {
 
 fn effect_id(n: u128) -> EffectId {
     EffectId(uuid::Uuid::from_u128(n))
+}
+
+/// A crossfade with a point on one curve and both sides' ends moved.
+fn sample_crossfade() -> PlaylistCrossfade {
+    PlaylistCrossfade {
+        on: true,
+        duration: 5.0,
+        fade_out: CrossfadeSide {
+            shape: CurveShape {
+                kind: CurveType::Linear,
+                parameter: 1.0,
+                points: Vec::new(),
+            },
+            start: 0.25,
+            end: 1.0,
+        },
+        fade_in: CrossfadeSide {
+            shape: CurveShape {
+                kind: CurveType::Custom,
+                parameter: 1.0,
+                points: vec![CurvePoint { t: 0.5, v: 0.75 }],
+            },
+            start: 0.0,
+            end: 0.75,
+        },
+    }
 }
 
 /// One of openLab's own and a plug-in, which it does not have.
@@ -7471,6 +7561,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
             .collect();
         assert!(
             changes.contains(&RuntimeChange::CueState {
+                crossfade: Default::default(),
                 cue: c,
                 state,
                 reason: Some(wire),
@@ -7490,6 +7581,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
                 .collect();
             assert!(
                 changes.contains(&RuntimeChange::CueState {
+                    crossfade: Default::default(),
                     cue: c,
                     state: WireCueState::Paused,
                     reason: None,
@@ -7520,6 +7612,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
     assert_eq!(
         broken,
         vec![RuntimeChange::CueState {
+            crossfade: Default::default(),
             cue: c,
             state: WireCueState::Broken,
             reason: None,
@@ -7535,6 +7628,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
     assert_eq!(
         RuntimeChange::from_action(&running, &engine),
         Some(RuntimeChange::CueState {
+            crossfade: Default::default(),
             cue: c,
             state: WireCueState::Running,
             reason: None,
@@ -8428,6 +8522,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
         cue_states: ids
             .iter()
             .map(|&cue| CueStateEntry {
+                crossfade: Some(WireCrossfade::Out),
                 cue,
                 state: WireCueState::PostWaiting,
                 reason: Some(WireBrokenReason::VoiceRejected),
@@ -8756,6 +8851,8 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("transport seek", Run),
         ("transport reset", Run),
         ("transport revert_fade", Run),
+        ("transport playlist_next", Run),
+        ("transport playlist_previous", Run),
         ("transport trigger_released", Stop),
         ("transport preview", Run),
         ("transport batch", Run),
@@ -8854,6 +8951,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("property armed", Edit),
         ("property auto_load", Edit),
         ("property skip_if_disarmed", Edit),
+        ("property crossfade", Edit),
         ("property triggers", Edit),
         ("property fade_and_stop_others", Edit),
         ("property duck_others", Edit),

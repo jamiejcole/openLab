@@ -305,6 +305,7 @@ fn a_halted_playlists_follow_wait_counts_its_whole_rest_down() {
         cue(
             1,
             CueKind::Group {
+                crossfade: Default::default(),
                 mode: GroupMode::Playlist {
                     loop_: false,
                     shuffle: false,

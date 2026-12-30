@@ -4096,3 +4096,223 @@ fn a_fades_input_levels_are_edited_saved_and_checked_on_every_path() {
     ));
     assert_eq!(ws, before);
 }
+
+// ---- a playlist's crossfade ----------------------------------------------------------------
+
+fn crossfade(change: impl FnOnce(&mut PlaylistCrossfade)) -> CueProperty {
+    let mut value = PlaylistCrossfade {
+        on: true,
+        ..PlaylistCrossfade::default()
+    };
+    change(&mut value);
+    CueProperty::Crossfade { value }
+}
+
+fn crossfade_on(ws: &Workspace, n: u128) -> PlaylistCrossfade {
+    match kind_of(ws, n) {
+        CueKind::Group { crossfade, .. } => *crossfade,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A group a template may hold: no number and no hotkey.
+fn blank_group(n: u128) -> Cue {
+    let mut group = grp(n, vec![]);
+    group.triggers.hotkey_enabled = false;
+    group
+}
+
+fn group_template() -> Command {
+    Command::SetCueTemplate {
+        kind: "group".into(),
+        template: Some(Box::new(blank_group(60))),
+    }
+}
+
+/// Every way a crossfade can hold what it may not.
+fn bad_crossfades() -> Vec<CueProperty> {
+    let mut bad: Vec<CueProperty> = [-1.0, MAX_TIME + 1.0, f64::NAN, f64::INFINITY]
+        .map(|duration| crossfade(|c| c.duration = duration))
+        .to_vec();
+    for (start, end) in [
+        (1.0, 0.0),
+        (0.5, 0.5),
+        (-0.1, 1.0),
+        (0.0, 1.1),
+        (f64::NAN, 1.0),
+        (0.0, f64::INFINITY),
+    ] {
+        bad.push(crossfade(|c| {
+            (c.fade_out.start, c.fade_out.end) = (start, end)
+        }));
+        bad.push(crossfade(|c| {
+            (c.fade_in.start, c.fade_in.end) = (start, end)
+        }));
+    }
+    let too_many = (1..=MAX_CURVE_POINTS + 1)
+        .map(|n| CurvePoint {
+            t: n as f64 / 100.0,
+            v: 0.5,
+        })
+        .collect();
+    bad.push(crossfade(|c| c.fade_in.shape.points = too_many));
+    bad.push(crossfade(|c| c.fade_out.shape.parameter = 0.0));
+    bad
+}
+
+#[test]
+fn a_crossfade_is_set_on_a_group_kept_over_a_mode_change_and_undone_in_one_step() {
+    let mut ws = sample();
+    assert_eq!(crossfade_on(&ws, 2), PlaylistCrossfade::default());
+    assert_eq!(
+        (
+            PlaylistCrossfade::default().on,
+            PlaylistCrossfade::default().duration
+        ),
+        (false, 3.0)
+    );
+    let set_it = crossfade(|c| {
+        c.duration = 5.0;
+        c.fade_out.start = 0.25;
+    });
+    round_trip(&mut ws, set(2, set_it.clone()));
+    for mode in [
+        GroupMode::Playlist {
+            loop_: false,
+            shuffle: false,
+        },
+        GroupMode::Timeline,
+    ] {
+        round_trip(&mut ws, set(2, CueProperty::GroupMode { value: mode }));
+        assert_eq!(crossfade_on(&ws, 2).duration, 5.0);
+    }
+    assert_clean(&ws);
+    // The same value is no edit; a drag is one step.
+    let mut history = History::new();
+    assert!(!history.execute(&mut ws, set(2, set_it)).unwrap());
+    let before = ws.clone();
+    for duration in [1.0, 2.0, 4.0] {
+        history
+            .execute_coalescing(
+                &mut ws,
+                set(2, crossfade(|c| c.duration = duration)),
+                Some("crossfade"),
+            )
+            .unwrap();
+    }
+    assert_eq!(history.undo_len(), 1);
+    history.undo(&mut ws).unwrap();
+    assert_eq!(ws, before);
+    // On several groups at once.
+    round_trip(
+        &mut ws,
+        Command::BatchSet {
+            ids: vec![cue_id(2), cue_id(4)],
+            property: crossfade(|c| c.duration = 0.0),
+        },
+    );
+    assert_eq!(crossfade_on(&ws, 4).duration, 0.0);
+    assert!(matches!(
+        refused(&mut ws, set(1, crossfade(|_| {}))),
+        CommandError::PropertyNotApplicable(_)
+    ));
+}
+
+#[test]
+fn a_crossfade_out_of_its_limits_is_refused_on_every_path() {
+    let mut ws = sample();
+    ws.apply(group_template()).unwrap();
+    for property in bad_crossfades() {
+        let value = match property.clone() {
+            CueProperty::Crossfade { value } => value,
+            other => panic!("{other:?}"),
+        };
+        let mut group_cue = blank_group(50);
+        if let CueKind::Group { crossfade, .. } = &mut group_cue.kind {
+            **crossfade = value;
+        }
+        for command in [
+            set(2, property.clone()),
+            Command::BatchSet {
+                ids: vec![cue_id(2)],
+                property: property.clone(),
+            },
+            add(pos(None, 0), group_cue.clone()),
+            Command::Paste {
+                at: pos(None, 0),
+                cues: vec![grp(51, vec![group_cue.clone()])],
+            },
+            Command::SetCueTemplate {
+                kind: "group".into(),
+                template: Some(Box::new(group_cue.clone())),
+            },
+            Command::SetCueTemplateProperty {
+                kind: "group".into(),
+                property: property.clone(),
+            },
+        ] {
+            let error = refused(&mut ws, command.clone());
+            let error = match error {
+                CommandError::InTransaction { source, .. } => *source,
+                other => other,
+            };
+            assert!(
+                matches!(error, CommandError::InvalidCue(_)),
+                "{command:?}: {error:?}"
+            );
+        }
+        // A clipboard is judged once it is prepared into a paste.
+        let mut next = 900;
+        let pasted = Command::PasteClipboard {
+            at: pos(None, 0),
+            cues: vec![group_cue],
+            source_dir: None,
+        }
+        .prepare(
+            &ws,
+            &MediaPaths {
+                show_dir: None,
+                style: PathStyle::Posix,
+            },
+            &mut || {
+                next += 1;
+                cue_id(next)
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            refused(&mut ws, pasted),
+            CommandError::InvalidCue(_)
+        ));
+    }
+}
+
+#[test]
+fn a_template_and_the_weight_carry_a_crossfade() {
+    let mut ws = sample();
+    ws.apply(group_template()).unwrap();
+    round_trip(
+        &mut ws,
+        Command::SetCueTemplateProperty {
+            kind: "group".into(),
+            property: crossfade(|c| c.duration = 7.0),
+        },
+    );
+    assert!(matches!(
+        &ws.settings.cue_templates["group"].kind,
+        CueKind::Group { crossfade, .. } if crossfade.duration == 7.0
+    ));
+    let light = workspace_weight(&ws, usize::MAX).unwrap();
+    let points = (1..=MAX_CURVE_POINTS)
+        .map(|n| CurvePoint {
+            t: n as f64 / 100.0,
+            v: 0.5,
+        })
+        .collect();
+    round_trip(
+        &mut ws,
+        set(2, crossfade(|c| c.fade_in.shape.points = points)),
+    );
+    let heavy = workspace_weight(&ws, usize::MAX).unwrap();
+    assert!(heavy > light + MAX_CURVE_POINTS * 10, "{light} {heavy}");
+}

@@ -192,6 +192,28 @@ final class CueTemplatesTests: XCTestCase {
         XCTAssertEqual(num(raw(h, group, "pre_wait")), 1.5)
     }
 
+    /// The Group template made a playlist that crossfades, on its Playlist tab → a new Group cue is one.
+    func testANewGroupCueTakesTheTemplatesCrossfade() async throws {
+        let (h, editor, pane) = try await open()
+        pane.select(.group)
+        let inspector = pane.inspector
+        inspector.groupModeRadios[1].performClick(nil)
+        await assertEventually("the tab came") {
+            inspector.tabView.tabViewItems.contains { $0.identifier as? String == "playlist" }
+        }
+        inspector.playlist.onCheck.performClick(nil)
+        inspector.playlist.outPopup.selectItem(withTitle: loc("fade.shape.linear"))
+        _ = inspector.playlist.outPopup.target?.perform(
+            inspector.playlist.outPopup.action, with: inspector.playlist.outPopup)
+        func held(_ kind: JSONValue?) -> PlaylistCrossfade { PlaylistCrossfade(json: kind?["crossfade"]) }
+        await assertEventually("stored") { held(self.stored(h, "group", "kind")).fadeOut.shape.type == "linear" }
+        XCTAssertTrue(held(stored(h, "group", "kind")).on, "the edit before it is kept")
+        h.vc.select([H.intro])
+        let group = try got(await editor.add(.group))
+        XCTAssertEqual(raw(h, group, "kind")?["mode"]?["type"], .string("playlist"))
+        XCTAssertEqual(held(raw(h, group, "kind")), held(stored(h, "group", "kind")))
+    }
+
     /// Any type's template shown, edited and shown again → its Number field is off and reads not applicable
     /// (a template has no number), and the inspector there has no pop-out button.
     func testATemplatesNumberReadsNotApplicableAndItsInspectorDoesNotPopOut() async throws {

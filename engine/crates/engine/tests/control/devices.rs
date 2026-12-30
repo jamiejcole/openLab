@@ -1549,6 +1549,7 @@ fn a_timeline_group_hit_by_a_loss_ends_whole_and_nothing_starts_after_the_return
     let group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![audio(1, &a, 0), c2],
         },
@@ -1648,6 +1649,7 @@ fn a_groups_own_auto_continue_does_not_fire_after_its_children_were_lost() {
     let mut group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![audio(1, &a, 0)],
         },
@@ -1667,6 +1669,7 @@ fn a_groups_pre_wait_does_not_fire_after_the_return() {
     let mut group = cue(
         10,
         CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Timeline,
             children: vec![audio(1, &a, 0)],
         },

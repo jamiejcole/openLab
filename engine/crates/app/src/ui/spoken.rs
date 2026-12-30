@@ -55,6 +55,9 @@ pub fn row(store: &Store, cue: &Cue, place: &Place) -> String {
         said.push_str(", ");
         said.push_str(strings::effects::RINGING);
     }
+    if store.is_crossfading_out(cue.id) {
+        said.push_str(strings::ROW_CROSSFADING);
+    }
     if store.auditioning.contains(&cue.id) {
         said.push_str(strings::ROW_AUDITIONING);
     }

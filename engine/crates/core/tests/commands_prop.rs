@@ -282,7 +282,15 @@ fn make_cue(ws: &Workspace, g: &mut Gen, p: &Pick) -> Cue {
 }
 
 fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
-    match variant % 21 {
+    match variant % 22 {
+        21 => CueProperty::Crossfade {
+            // Valid and hostile times alike.
+            value: PlaylistCrossfade {
+                on: !p.c.is_multiple_of(3),
+                duration: time(p.b),
+                ..PlaylistCrossfade::default()
+            },
+        },
         20 => CueProperty::EditEffects {
             list: [Medium::Sound, Medium::Picture][p.b as usize % 2],
             edit: effect_edit(p),
@@ -2249,10 +2257,82 @@ fn list_positions(cues: &[Cue]) -> Vec<CueId> {
     out
 }
 
+/// Playlists with a crossfade around waits, sounds and groups of them, so that children are too
+/// short for it, long enough, or of no known length.
+fn crossfaded_cues() -> Vec<Cue> {
+    let wait = |n: u128, duration: f64| common::cue(n, CueKind::Wait { duration });
+    let blending = |n: u128, seconds: f64, children: Vec<Cue>| {
+        common::cue(
+            n,
+            CueKind::Group {
+                mode: GroupMode::Playlist {
+                    loop_: false,
+                    shuffle: false,
+                },
+                crossfade: Box::new(PlaylistCrossfade {
+                    on: true,
+                    duration: seconds,
+                    ..PlaylistCrossfade::default()
+                }),
+                children,
+            },
+        )
+    };
+    vec![
+        blending(
+            700,
+            3.0,
+            vec![
+                wait(701, 1.0),
+                common::cue(702, common::audio()),
+                common::cue(703, common::group(vec![wait(704, 2.0), wait(705, 4.0)])),
+                blending(706, 1.0, vec![wait(707, 0.5), wait(708, 2.0)]),
+            ],
+        ),
+        common::cue(
+            710,
+            common::group(vec![wait(711, 2.0), common::cue(712, CueKind::Memo)]),
+        ),
+    ]
+}
+
+/// An edit that changes what a crossfade holds its children to, or how long one of them lasts:
+/// half the picks make one, when there is a cue to make it to.
+fn edit_of_a_crossfade(ws: &mut Workspace, history: &mut History, p: &Pick) -> Option<Footprint> {
+    let ids = all_ids(ws);
+    let id = choose(&ids, p.a.rotate_left(7))?;
+    let cue = ws.find_cue(id)?;
+    let property = match &cue.kind {
+        CueKind::Group { .. } if p.c.is_multiple_of(2) => CueProperty::Crossfade {
+            value: PlaylistCrossfade {
+                on: !p.b.is_multiple_of(4),
+                duration: [0.0, 0.5, 2.0, 3.0, 5.0][p.d as usize % 5],
+                ..PlaylistCrossfade::default()
+            },
+        },
+        CueKind::Wait { .. } => CueProperty::Duration {
+            value: [0.5, 2.0, 3.0, 8.0][p.d as usize % 4],
+        },
+        _ => return None,
+    };
+    let command = Command::SetCueProperty { id, property };
+    let fp = command.footprint();
+    history
+        .execute(ws, command)
+        .is_ok_and(|changed| changed)
+        .then_some(fp)
+}
+
 fn status_input(ws: &Workspace, p: &Pick) -> Input {
     let ids = all_ids(ws);
     let list = ws.cue_lists[p.a as usize % ws.cue_lists.len()].id;
-    match p.c % 13 {
+    match p.c % 14 {
+        12 => Input::CueLengths {
+            lengths: vec![(
+                choose(&ids, p.b).unwrap_or(cue_id(1)),
+                (!p.d.is_multiple_of(3)).then_some(u64::from(p.d % 7) * 48_000),
+            )],
+        },
         0 | 1 => Input::Start {
             cue: choose(&ids, p.a).unwrap_or(cue_id(1)),
         },
@@ -2331,6 +2411,7 @@ proptest! {
     fn incremental_problems_equal_a_full_rebuild(sequence in picks(80)) {
         let config = EngineConfig::new(48_000, 0, 1).unwrap();
         let (mut ws, mut g) = (base(), Gen { next: 1000 });
+        ws.cue_lists[0].cues = crossfaded_cues();
         let mut history = History::new();
         let (mut inc, mut full) = (CueEngine::new(config), CueEngine::new(config));
         let mut now = 0;
@@ -2361,7 +2442,11 @@ proptest! {
         // walks the show by design: the no-extra-passes property is for cue edits.
         let mut wide = false;
         for p in &sequence {
-            if let Some(fp) = random_edit(&mut ws, &mut g, &mut history, p) {
+            let edit = match edit_of_a_crossfade(&mut ws, &mut history, p) {
+                Some(fp) => Some(fp),
+                None => random_edit(&mut ws, &mut g, &mut history, p),
+            };
+            if let Some(fp) = edit {
                 // As the control thread does: the cue-scoped shortcut only for cue edits.
                 if fp.is_model_wide() {
                     wide = true;
@@ -2402,7 +2487,14 @@ fn visits_show() -> Workspace {
     let wait = |n: u128| common::cue(n, CueKind::Wait { duration: 0.01 });
     let memo = |n: u128| common::cue(n, CueKind::Memo);
     let grp = |n: u128, mode: GroupMode, children: Vec<Cue>| {
-        common::cue(n, CueKind::Group { mode, children })
+        common::cue(
+            n,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )
     };
     let mut ws = base();
     ws.cue_lists[0].cues = vec![

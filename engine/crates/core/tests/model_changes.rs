@@ -382,7 +382,14 @@ fn a_client_refuses_changes_that_do_not_fit() {
 fn many_cues_wherever_they_are_are_edited_and_put_back_together() {
     let group = |n, children| {
         let mode = GroupMode::Timeline;
-        cue(n, CueKind::Group { mode, children })
+        cue(
+            n,
+            CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            },
+        )
     };
     let deep = group(5, vec![cue(6, CueKind::Memo), cue(7, CueKind::Memo)]);
     let first = group(2, vec![cue(3, CueKind::Memo), deep, cue(8, CueKind::Memo)]);

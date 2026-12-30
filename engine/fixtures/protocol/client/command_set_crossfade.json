@@ -1,0 +1,39 @@
+{
+  "type": "command",
+  "id": 3,
+  "command": {
+    "type": "set_cue_property",
+    "id": "00000000-0000-0000-0000-00000000000c",
+    "property": {
+      "type": "crossfade",
+      "value": {
+        "on": true,
+        "duration": 5.0,
+        "fade_out": {
+          "shape": {
+            "type": "linear",
+            "parameter": 1.0,
+            "points": []
+          },
+          "start": 0.25,
+          "end": 1.0
+        },
+        "fade_in": {
+          "shape": {
+            "type": "custom",
+            "parameter": 1.0,
+            "points": [
+              {
+                "t": 0.5,
+                "v": 0.75
+              }
+            ]
+          },
+          "start": 0.0,
+          "end": 0.75
+        }
+      }
+    }
+  },
+  "coalesce": "crossfade"
+}

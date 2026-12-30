@@ -287,8 +287,10 @@ enum PasteProperty: String, CaseIterable {
         case .fadeStopTarget: return field("stop_target_when_done")
         case .groupMode:
             guard let mode = kind["mode"], let type = mode["type"]?.stringValue else { return [] }
+            // The crossfade goes with the mode.
             return set(
                 .groupMode(type: type, loop: mode["loop"] == .bool(true), shuffle: mode["shuffle"] == .bool(true)))
+                + set(.crossfade(PlaylistCrossfade(json: kind["crossfade"])))
         case .loadTime: return set(.loadToTime(kind["load_to_time"]?.doubleValue ?? 0))
         case .devampMode: return field("devamp_mode")
         case .devampStartNext: return field("start_next_cue")

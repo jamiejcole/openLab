@@ -368,6 +368,8 @@ All need Control and take no argument unless shown.
 | `/cue/{number}/resume` | resumes it |
 | `/cue/{number}/load` | loads it ready to start; with a number of seconds (0 or more), loads it that far in |
 | `/cue/{number}/reset` | stops it and puts it back to how it was before it ran |
+| `/cue/{number}/playlist/next` | a playlist group that is playing moves on to its next cue, with its crossfade; a paused one resumes there. Any other group or cue: `error` |
+| `/cue/{number}/playlist/previous` | the same, back to the cue before |
 | `/cue/{number}/preview` | plays it on its own without moving the playhead (a Network cue sends its message) |
 | `/cue/{number}/auditionGo` | moves the playhead to the cue, then a GO on the audition outputs; a cue inside a group or cart is auditioned where it is and the playhead stays. A cue list named by its number or id: a GO of that list |
 | `/cue/{number}/auditionPreview` | as `preview`, on the audition outputs |
@@ -388,7 +390,7 @@ the same way as one made in the app, Show Mode or not: it is the Edit right that
 | `/cue/{number}/duration` | seconds, 0 to 86400 | changes only the duration of a Wait, Fade, Network, Mic or Timecode cue (a Network cue with a duration resends or fades its message over it; a Mic or Timecode cue with 0 runs until it is stopped). Reads that duration (an `error` for a Mic or Timecode cue that runs until stopped), an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error`, and so does a Network cue on a patch that sends text or hex, read or written |
 | `/cue/{number}/armed` | 1 or 0, or true or false | |
 | `/cue/{number}/flagged` | 1 or 0, or true or false | |
-| `/cue/{number}/{switch}/toggle` | none; Edit | flips a switch: `armed`, `flagged`, `fillStage`, `smooth`, `preserveAspectRatio`, `pathSmooth`, `preservePitch` or `infiniteLoop`. The text `toggle` as the argument of one of them does the same. A cue without that switch is an `error` |
+| `/cue/{number}/{switch}/toggle` | none; Edit | flips a switch: `armed`, `flagged`, `fillStage`, `smooth`, `preserveAspectRatio`, `pathSmooth`, `preservePitch`, `infiniteLoop` or `playlist/doCrossfade`. The text `toggle` as the argument of one of them does the same. A cue without that switch is an `error` |
 | `/cue/{number}/{field}/+` | the step, a number; Edit | adds the step to what the field has now; see [Steps](#steps) for the fields that take one |
 | `/cue/{number}/{field}/-` | the step, a number; Edit | takes the step away |
 | `/cue/{number}/{field}/+/{step}` | none; Edit | the same, with the step in the address: `/cue/5/preWait/+/0.5` |
@@ -411,6 +413,8 @@ the same way as one made in the app, Show Mode or not: it is the Edit right that
 | `/cue/{number}/endTime` | seconds, 0 to 86400 | Where it ends. One at or before the start is an `error`. Reads the end of the file when none is set (an `error` while that is not known) |
 | `/cue/{number}/playCount` | whole number, 1 or more | How often an Audio or Video cue plays. A cue with slices has a count for each of them and none of its own: `error`, as for `infiniteLoop` |
 | `/cue/{number}/infiniteLoop` | 1 or 0, or true or false | Plays over and over until stopped or devamped. Turned off, the cue plays once |
+| `/cue/{number}/playlist/doCrossfade` | 1 or 0, or true or false | Whether a playlist group crossfades from cue to cue. Any other cue: `error`. The older spelling `playlistCrossfade` is taken too |
+| `/cue/{number}/playlist/crossfade/duration` | seconds, 0 to 86400 | How long its crossfade takes. Any other cue: `error`. The older spelling `playlistCrossfadeDuration` is taken too |
 | `/cue/{number}/level` | row, column, dB | One level of an Audio, Video or Mic cue. Row 0 is the main row, row 1 the file's first channel (up to 64); column 0 is the main column, column 1 the cue's first output (as many as its patch has). So `0 0` is the main level, `0 2` output 2, `1 2` what channel 1 sends to output 2. dB up to 12; `-inf` or anything under -120 is silence, which reads as -120. The limits of the workspace hold. With only a row and a column it reads. Only that one level moves, not those ganged with it |
 | `/cue/{number}/level/{row}/{column}` | dB | the same, with the place in the address |
 | `/cue/{number}/levels` | read only | every level: a list for each row, the main row first, the main column first in each |
@@ -542,6 +546,7 @@ What a cue is and does, for a remote that shows it. All are read only:
 | `/cue/{number}/isOverridden` | true or false | true while a switch of the Override Controls window holds back what the cue sends (Network, MIDI and Timecode cues). A Network cue whose host name has not been found yet: only when output to other devices and to this computer are both off |
 | `/cue/{number}/isTailingOut` | true or false | true while the cue's audio effects still sound after it |
 | `/cue/{number}/isNextInPlaylist` | true or false | true for the cue its playlist group plays next |
+| `/cue/{number}/isCrossfadingOut` | true or false | true while the cue falls in its playlist's crossfade |
 | `/cue/{number}/isChildFlagged` | true or false | whether a cue inside it is flagged, at any depth. Groups, cue lists and carts only |
 | `/cue/{number}/hasFileTargets` | true or false | whether the cue can have a file (Audio and Video cues) |
 | `/cue/{number}/hasCueTargets` | true or false | whether the cue can be aimed at another |

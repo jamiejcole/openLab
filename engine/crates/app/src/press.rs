@@ -483,6 +483,8 @@ pub(crate) fn starts(action: &TransportAction) -> bool {
         | TransportAction::Stop { .. }
         | TransportAction::HardStop { .. }
         | TransportAction::Pause { .. }
+        | TransportAction::PlaylistNext { .. }
+        | TransportAction::PlaylistPrevious { .. }
         | TransportAction::Resume { .. }
         | TransportAction::Load { .. }
         | TransportAction::Seek { .. }

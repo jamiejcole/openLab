@@ -412,7 +412,14 @@ fn show_of_acts(shape: usize, panic: f64) -> Workspace {
             };
             let silent = |c: &Cue| !matches!(c.kind, CueKind::Audio { .. });
             let children = acts.into_iter().filter(silent).collect();
-            vec![cue(99, CueKind::Group { mode, children })]
+            vec![cue(
+                99,
+                CueKind::Group {
+                    crossfade: Default::default(),
+                    mode,
+                    children,
+                },
+            )]
         }
         // A group of sounds that follows into them: it has not ended.
         3 => {

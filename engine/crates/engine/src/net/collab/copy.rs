@@ -304,6 +304,7 @@ impl Copy {
                 state,
                 reason,
                 tailing,
+                crossfade,
             } => {
                 if *state == WireCueState::Idle && !tailing {
                     self.states.remove(cue);
@@ -313,6 +314,7 @@ impl Copy {
                         state: *state,
                         reason: *reason,
                         tailing: *tailing,
+                        crossfade: *crossfade,
                     };
                     self.states.insert(*cue, entry);
                 }

@@ -26,7 +26,14 @@ fn broken_sound(n: u128) -> Cue {
 }
 
 fn grp(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 fn playlist() -> GroupMode {

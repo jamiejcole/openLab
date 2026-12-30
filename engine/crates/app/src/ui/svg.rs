@@ -82,6 +82,7 @@ const FILES: &[(&str, &str)] = drawings![
     "audition",
     "settings",
     "state-broken",
+    "state-crossfading",
     "state-loaded",
     "state-paused",
     "state-running",

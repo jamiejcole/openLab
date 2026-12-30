@@ -377,6 +377,8 @@ pub(super) struct Voice {
     pub(super) duck: DbParam,
     /// See [`GainTarget::DuckCap`].
     pub(super) duck_cap: Param,
+    /// See [`GainTarget::PlaylistRise`] and [`GainTarget::PlaylistFall`], in this order.
+    pub(super) playlist: [Param; 2],
     pub(super) stop: Param,
     pub(super) stop_end: Option<SampleTime>,
     /// See [`super::EffectCommand::Release`]: like `stop`, but on what goes into the effects.
@@ -466,7 +468,8 @@ pub(super) struct Voice {
     pub(super) meter: Vec<f32>,
     /// Recent faults blamed on this voice (see [`FAULT_LIMIT`]).
     pub(super) faults: FaultLog,
-    /// The Fade cue curves its gains' ramps follow ([`CommandKind::ShapedRamp`]), by slot.
+    /// The Fade cue curves its gains' ramps follow ([`CommandKind::ShapedRamp`]), by slot; after
+    /// the [`VOICE_SHAPES`] they share, one each for `playlist`.
     pub(super) fade_shapes: Box<[Option<FadeShape>]>,
 }
 
@@ -515,6 +518,7 @@ impl Voice {
             master: Param::new(1.0),
             duck: DbParam::new(1.0),
             duck_cap: Param::new(MAX_GAIN),
+            playlist: [Param::new(1.0); 2],
             stop: Param::new(1.0),
             stop_end: None,
             release: Param::new(1.0),
@@ -554,7 +558,7 @@ impl Voice {
             xstride: dezip,
             xdone: 0,
             xlen: 0,
-            fade_shapes: vec![None; VOICE_SHAPES].into_boxed_slice(),
+            fade_shapes: vec![None; VOICE_SHAPES + 2].into_boxed_slice(),
             slot,
             epoch: 0,
             meter: vec![0.0; outputs],
@@ -849,6 +853,9 @@ impl Voice {
         self.master.set(sanitize_gain(s.gain));
         self.duck.set(1.0);
         self.duck_cap.set(MAX_GAIN);
+        for p in &mut self.playlist {
+            p.set(1.0);
+        }
         self.stop.set(1.0);
         self.stop_end = None;
         self.release.set(1.0);
@@ -927,6 +934,7 @@ impl Voice {
         if let Some(i) = self
             .fade_shapes
             .iter()
+            .take(VOICE_SHAPES)
             .position(|s| s.as_ref() == Some(shape))
         {
             return u8::try_from(i).ok();
@@ -938,9 +946,54 @@ impl Voice {
                 .chain(&self.in_gain)
                 .any(|p| p.shape().is_some_and(|s| usize::from(s) == i))
         };
-        let free = (0..self.fade_shapes.len()).find(|&i| !followed(i))?;
+        let free = (0..VOICE_SHAPES).find(|&i| !followed(i))?;
         *self.fade_shapes.get_mut(free)? = Some(*shape);
         u8::try_from(free).ok()
+    }
+
+    /// Moves gain `k` of `playlist` to `gain` over `frames`, on `shape` or else on `curve`. A shape
+    /// has a slot of its own here, so no Fade cue's curves keep it from its curve.
+    pub(super) fn ramp_playlist(
+        &mut self,
+        k: usize,
+        gain: f32,
+        fade: Fade,
+        shape: Option<&FadeShape>,
+        shapes: &mut crate::gain::Shapes,
+    ) {
+        let Some(p) = self.playlist.get_mut(k) else {
+            return;
+        };
+        // Read before the slot it may be following takes the new shape.
+        let from = p.current_own(shapes, &self.fade_shapes);
+        let slot = shape.filter(|_| fade.frames > 0).and_then(|shape| {
+            let i = VOICE_SHAPES.saturating_add(k);
+            *self.fade_shapes.get_mut(i)? = Some(*shape);
+            u8::try_from(i).ok()
+        });
+        p.ramp_shaped(from, gain.clamp(0.0, 1.0), fade.frames, fade.curve, slot);
+    }
+
+    /// Multiplies `gains` by the voice's gains of a playlist's blend over as many frames (`tmp`: as
+    /// long). One at exactly 1.0 costs a look at it.
+    pub(super) fn blend_in_playlist(
+        &mut self,
+        gains: &mut [f32],
+        tmp: &mut [f32],
+        shapes: &mut crate::gain::Shapes,
+    ) {
+        for p in &mut self.playlist {
+            if p.steady() != Some(1.0) {
+                p.fill_own(tmp, shapes, &self.fade_shapes);
+                gains.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
+            }
+        }
+    }
+
+    /// Both gains of a playlist's blend now, for a voice whose gains stand still.
+    pub(super) fn playlist_now(&self, shapes: &mut crate::gain::Shapes) -> f32 {
+        let own = &self.fade_shapes;
+        (self.playlist.iter()).fold(1.0, |g, p| g * p.current_own(shapes, own))
     }
 
     /// Moves the gain `target` names to `gain` over `frames` with `curve`, as a `Ramp` does: the
@@ -1007,6 +1060,7 @@ impl Voice {
             }
             GainTarget::Trim => Some(&self.trim),
             GainTarget::CueOutputTrim(o) => self.out_trim.get(usize::from(o)),
+            GainTarget::PlaylistRise | GainTarget::PlaylistFall => None,
         }
     }
 
@@ -1019,6 +1073,8 @@ impl Voice {
             GainTarget::DuckCap => return Some(&mut self.duck_cap),
             // Not a `Param`: `ramp_gain` moves it.
             GainTarget::Duck => return None,
+            // `ramp_playlist` moves them.
+            GainTarget::PlaylistRise | GainTarget::PlaylistFall => return None,
             GainTarget::Input(i) => {
                 let i = usize::from(i);
                 return if i < self.channels {

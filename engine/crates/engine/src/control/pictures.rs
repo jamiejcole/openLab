@@ -159,6 +159,8 @@ struct Live {
     /// Fade cues move, likewise: each starts from where the one before it is on its sample, as
     /// the mixer starts a gain's.
     ramps: BTreeMap<LevelParam, PictureRamp>,
+    /// Its last `cross`, likewise.
+    cross: Option<ToStage>,
     /// It is stopping: gone from the stage host after this sample.
     ends: Option<SampleTime>,
     /// The stage host said its file is open (since the load was last sent).
@@ -351,6 +353,7 @@ impl Live {
             .filter_map(|(&param, ramp)| effects::ramp_message(picture, param, ramp.clone()));
         std::iter::once(self.load.clone())
             .chain(ramps)
+            .chain(self.cross.clone())
             .chain(self.first.clone())
             .chain(now.cloned())
             .chain(self.hush.clone())
@@ -1899,6 +1902,7 @@ impl DocCx<'_> {
             | Action::SetEffects { cue, .. }
             | Action::SwitchEffect { cue, .. }
             | Action::DuckVoice { cue, .. }
+            | Action::CrossVoice { cue, .. }
             | Action::DevampVoice { cue, .. } => *cue,
             _ => return false,
         };
@@ -2041,6 +2045,9 @@ impl DocCx<'_> {
     pub(super) fn picture_action(&mut self, action: &Action, fx: &mut Effects) {
         let rate = self.eng.rate.get();
         let doc = self.doc.id;
+        // Kept for its sound though that has no voice yet.
+        let (now, floor) = (self.now(), self.stop_floor());
+        self.doc.voices.follow_cross(action, now, floor);
         match *action {
             // A Video cue's preview plays through the stage as its run does, from its start;
             // its run id is the preview's own, so it is no show run and ends on its own length
@@ -2240,6 +2247,7 @@ impl DocCx<'_> {
                     // Held at the frame it pauses on.
                     l.motion = Some((None, own));
                     self.eng.picture(message);
+                    self.doc.voices.hold_cross(run, on);
                     if let Some(ask) = glide {
                         self.glide_picture(run, ask, false, fx);
                     }
@@ -3030,6 +3038,7 @@ impl DocCx<'_> {
                 stop: None,
                 hush: None,
                 ramps: BTreeMap::new(),
+                cross: None,
                 ends: None,
                 opened,
                 shows,
@@ -3075,7 +3084,32 @@ impl DocCx<'_> {
             self.eng.hush_picture(id, now, 0);
         }
         self.seed_picture_ramps(id, cue);
+        self.cross_pictures();
         Ok(())
+    }
+
+    /// The stage host is told what a playlist's crossfade does to this doc's pictures where that is
+    /// not what it was last told: before the first play of one that rises, and whenever its sound's
+    /// gains change (`voices/playlist.rs`), so the two move together.
+    pub(super) fn cross_pictures(&mut self) {
+        if !self.doc.voices.has_crosses() {
+            return;
+        }
+        let doc = self.doc.id;
+        let mut news = Vec::new();
+        for (&id, l) in (self.eng.pictures.live.iter_mut()).filter(|(_, l)| l.doc == doc) {
+            let cross = self.doc.voices.picture_cross(l.run, id);
+            if cross.is_none() || cross == l.cross {
+                continue;
+            }
+            l.cross = cross;
+            if !l.held_back {
+                news.extend(l.cross.clone());
+            }
+        }
+        for message in news {
+            self.eng.picture(message);
+        }
     }
 
     /// A Fade cue, or an edit, moves one of the run's picture values (VID-05), a number of one of

@@ -365,6 +365,7 @@ fn timecode_starts_stops_and_pauses_the_show_whatever_auditions() {
         // A playlist started by the code, its second cue tried meanwhile.
         let mut list = timed(1, "1:00:00:00", 0.0);
         list.kind = CueKind::Group {
+            crossfade: Default::default(),
             mode: GroupMode::Playlist {
                 loop_: false,
                 shuffle: false,

@@ -15,7 +15,14 @@ use openlab_core::*;
 use ContinueMode::{AutoContinue as AC, AutoFollow as AF, DoNotContinue as DNC};
 
 fn grp(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 const TIMELINE: GroupMode = GroupMode::Timeline;
@@ -2683,7 +2690,14 @@ fn sequence_steps_inside_groups_and_from_past_the_end() {
 
 fn a_playlist(n: u128, loop_: bool, children: Vec<Cue>) -> Cue {
     let mode = playlist(loop_, false);
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 /// The operator loads a playlist to a time, starts its first child on its own and then leaves that
@@ -3773,4 +3787,674 @@ fn a_random_group_of_cues_is_loaded_round_those_that_play() {
         assert!(touched.iter().all(resumed), "seed {seed}: {touched:?}");
     }
     assert!(met > 3000, "{met}");
+}
+
+/// Cue 1: a playlist that crossfades over `x` seconds.
+fn blended(x: f64, loop_: bool, children: Vec<Cue>) -> Cue {
+    let mut p = grp(1, playlist(loop_, false), children);
+    *crossfade_mut(&mut p) = PlaylistCrossfade {
+        on: true,
+        duration: x,
+        ..Default::default()
+    };
+    p.second_trigger = SecondTrigger::PlayNext;
+    p
+}
+
+fn crossfade_mut(c: &mut Cue) -> &mut PlaylistCrossfade {
+    match &mut c.kind {
+        CueKind::Group { crossfade, .. } => crossfade,
+        _ => panic!("not a group"),
+    }
+}
+
+/// Every move of a crossfade: the cue, its side, where to, from when and over how many samples.
+fn crosses(actions: &[Action]) -> Vec<(CueId, CrossSide, CrossTo, SampleTime, SampleTime)> {
+    let cross = |a: &Action| match a {
+        Action::CrossVoice {
+            cue,
+            side,
+            to,
+            at,
+            frames,
+            ..
+        } => Some((*cue, *side, *to, *at, *frames)),
+        _ => None,
+    };
+    actions.iter().filter_map(cross).collect()
+}
+
+/// A rig of cue 1 and a wait that follows it, whose sounds are `lengths` long.
+fn blending(mut playlist: Cue, lengths: &[(u128, u64)]) -> Rig {
+    playlist.continue_mode = AF;
+    let mut rig = Rig::new(vec![playlist, wait(2, 1.0)]);
+    let lengths = lengths.iter().map(|(n, l)| (id(*n), Some(*l))).collect();
+    rig.at(0, Input::CueLengths { lengths });
+    rig
+}
+
+/// What the binary answers a start with.
+fn lasts(rig: &mut Rig, now: SampleTime, n: u128, frames: u64) -> Vec<Action> {
+    let run = rig.run(n);
+    rig.at(
+        now,
+        Input::ActionLength {
+            cue: id(n),
+            run,
+            frames,
+        },
+    )
+}
+
+use CrossSide::{Fall, Rise};
+use CrossTo::{Full, Here, Silence};
+
+/// Started on its own in a playlist that does not run, a child rises, and the list goes on from it.
+#[test]
+fn a_child_of_an_idle_playlist_started_by_itself_crossfades_into_the_next() {
+    let p = blended(1.0, false, vec![sound(10), sound(11)]);
+    let mut rig = blending(p, &[(10, 5000), (11, 5000)]);
+    let started = rig.start(0, 10);
+    assert_eq!(
+        crosses(&started),
+        [(id(10), Rise, Silence, 0, 0), (id(10), Rise, Full, 0, 1000)]
+    );
+    lasts(&mut rig, 0, 10, 5000);
+    let join = rig.tick(4000);
+    assert_eq!(voice_starts(&join), [(id(11), 4000, 0)]);
+    assert!(rig.engine.is_crossfading_out(id(10)));
+    assert!(!rig.engine.is_crossfading_out(id(11)));
+}
+
+/// The length of a playlist is the sum less the overlaps, with its waits, its groups and one inside it
+/// that crossfades too; a follow-on, a load and what a Load cue counts back from all use it.
+#[test]
+fn a_crossfading_playlist_is_as_long_as_it_plays() {
+    let mut inner = blended(0.5, false, vec![sound(20), sound(21)]);
+    inner.id = id(12);
+    let children = vec![sound(10), wait(11, 2.0), inner, sound(13)];
+    let lengths = [(10, 5000), (13, 5000), (20, 2000), (21, 2000)];
+    // 10 to 5000; 11 4000..6000; 12 6000..9500 (its own two overlap by 500); 13 8500..13500.
+    let mut rig = blending(blended(1.0, false, children), &lengths);
+    let mut said = rig.start(0, 1);
+    let mut at = 0;
+    while at < 13_500 {
+        for (n, length) in lengths {
+            if voice_starts(&said).iter().any(|(cue, ..)| *cue == id(n)) {
+                lasts(&mut rig, at, n, length);
+            }
+        }
+        at = rig.engine.next_deadline().unwrap();
+        said = rig.tick(at);
+    }
+    assert_eq!(running_at(&said, 2), Some(13_500));
+    // Loaded to its last sample it still plays, to its end it does not.
+    for (time, plays) in [(13.499, true), (13.5, false)] {
+        rig.at(20_000, Input::HardStopAll);
+        rig.at(20_000, Input::Load { cue: id(1), time });
+        let started = rig.start(20_000, 1);
+        assert_eq!(!voice_starts(&started).is_empty(), plays, "{time}");
+        assert_eq!(running_at(&started, 2).is_some(), !plays, "{time}");
+    }
+}
+
+/// The last child falls though nothing comes: moved back, it is heard again; its end learnt anew is
+/// the one it falls for.
+#[test]
+fn a_fall_that_is_no_longer_due_is_taken_back() {
+    let mut rig = blending(blended(1.0, false, vec![sound(10)]), &[(10, 5000)]);
+    rig.start(0, 1);
+    lasts(&mut rig, 0, 10, 5000);
+    let falls = rig.tick(4000);
+    assert_eq!(crosses(&falls), [(id(10), Fall, Silence, 4000, 1000)]);
+    let position = 1.0;
+    rig.at(
+        4500,
+        Input::Seek {
+            cue: id(10),
+            position,
+        },
+    );
+    let told = lasts(&mut rig, 4500, 10, 4000);
+    let back = [told, rig.tick(4500)].concat();
+    assert_eq!(crosses(&back), [(id(10), Fall, Full, 4500, 0)]);
+    assert!(
+        back.iter()
+            .any(|a| matches!(a, Action::CrossfadeChanged { out: false, .. }))
+    );
+    let again = rig.tick(7500);
+    assert_eq!(crosses(&again), [(id(10), Fall, Silence, 7500, 1000)]);
+    assert_eq!(running_at(&rig.tick(8500), 2), Some(8500));
+}
+
+/// Edits of the time while a child plays: the join moves with it, one that would be past is now, over
+/// what is left; switched off, the child plays to its end at full level.
+#[test]
+fn an_edited_crossfade_acts_from_the_next_join() {
+    let start = || {
+        let p = blended(1.0, false, vec![sound(10), sound(11)]);
+        let mut rig = blending(p, &[(10, 5000), (11, 9000)]);
+        rig.start(0, 1);
+        lasts(&mut rig, 0, 10, 5000);
+        rig.tick(2000);
+        rig
+    };
+    for (x, join) in [(2.0, 3000), (4.0, 2000)] {
+        let mut rig = start();
+        crossfade_mut(rig.find_mut(1)).duration = x;
+        let mut did = rig.tick(2000);
+        if join > 2000 {
+            assert_eq!(crosses(&did), []);
+            did = rig.tick(join);
+        }
+        assert!(crosses(&did).contains(&(id(10), Fall, Silence, join, 5000 - join)));
+        assert_eq!(voice_starts(&did), [(id(11), join, 0)]);
+        assert_eq!(changes(&rig.tick(5000), 10), [(CueState::Idle, 5000)]);
+    }
+    let mut rig = start();
+    crossfade_mut(rig.find_mut(1)).on = false;
+    assert_eq!(crosses(&rig.tick(4500)), []);
+    let end = rig.tick(5000);
+    assert_eq!(
+        (crosses(&end), voice_starts(&end)),
+        (vec![], vec![(id(11), 5000, 0)])
+    );
+}
+
+/// "Next" hammered: no more than eight fall at once, the one that has for longest is cut.
+#[test]
+fn a_hammered_next_leaves_a_bounded_number_falling() {
+    let children: Vec<Cue> = (10..30).map(sound).collect();
+    let mut rig = blending(blended(1.0, false, children), &[]);
+    rig.start(0, 1);
+    for k in 1..15_u64 {
+        let out = rig.start(k, 1);
+        let falling = (10..30)
+            .filter(|n| rig.engine.is_crossfading_out(id(*n)))
+            .count();
+        assert_eq!(falling as u64, k.min(8), "{k}");
+        let cut: Vec<CueId> = stopped_voices(&out);
+        assert_eq!(
+            cut,
+            if k > 8 {
+                vec![id(10 + u128::from(k) - 9)]
+            } else {
+                vec![]
+            }
+        );
+        let turned = out
+            .iter()
+            .filter(|a| matches!(a, Action::CrossVoice { to: Here, .. }));
+        assert_eq!(turned.count(), 1);
+    }
+}
+
+/// Without a crossfade, or with one that takes no time, a playlist does what it always did.
+#[test]
+fn a_playlist_whose_crossfade_takes_no_time_plays_as_one_without() {
+    let run = |on: bool, duration: f64| {
+        let mut p = blended(duration, true, vec![sound(10), wait(11, 0.5), memo(12)]);
+        crossfade_mut(&mut p).on = on;
+        let mut rig = blending(p, &[(10, 1000)]);
+        let mut said = rig.start(0, 1);
+        said.extend(lasts(&mut rig, 0, 10, 1000));
+        for at in [500, 1000, 1500] {
+            said.extend(rig.tick(at));
+        }
+        said.extend(rig.start(1600, 1));
+        said.extend(rig.at(1700, Input::PANIC));
+        said
+    };
+    assert_eq!(run(true, 0.0), run(false, 3.0));
+    assert!(crosses(&run(false, 3.0)).is_empty());
+}
+
+/// A loop left late: its end is known only then, with less than the crossfade to go. It falls over what
+/// is left, and the next one is there at once.
+#[test]
+fn an_end_learnt_late_overlaps_what_is_left() {
+    let p = blended(2.0, false, vec![sound(10), sound(11)]);
+    let mut rig = blending(p, &[(11, 9000)]);
+    rig.start(0, 1);
+    assert_eq!(crosses(&rig.tick(20_000)), []);
+    let told = lasts(&mut rig, 20_000, 10, 20_800);
+    let join = [told, rig.tick(20_000)].concat();
+    assert!(crosses(&join).contains(&(id(10), Fall, Silence, 20_000, 800)));
+    assert_eq!(voice_starts(&join), [(id(11), 20_000, 0)]);
+    assert_eq!(changes(&rig.tick(20_800), 10), [(CueState::Idle, 20_800)]);
+}
+
+/// An auditioned playlist crossfades on the audition outputs, and is marked as in the show.
+#[test]
+fn an_auditioned_playlist_crossfades_and_is_marked() {
+    let p = blended(1.0, false, vec![sound(10), sound(11)]);
+    let mut rig = blending(p, &[(10, 5000), (11, 5000)]);
+    let said = rig.at(0, Input::AuditionStart { cue: id(1) });
+    let on_its_outputs = |said: Vec<Action>| -> Vec<Action> {
+        let inner = said.into_iter().filter_map(|a| match a {
+            Action::Audition { action, .. } => Some(*action),
+            _ => None,
+        });
+        inner.collect()
+    };
+    let run = on_its_outputs(said).iter().find_map(|a| match a {
+        Action::StartVoice { run, .. } => Some(*run),
+        _ => None,
+    });
+    let (cue, run, frames) = (id(10), run.unwrap(), 5000);
+    rig.at(0, Input::ActionLength { cue, run, frames });
+    let join = on_its_outputs(rig.tick(4000));
+    assert!(crosses(&join).contains(&(id(10), Fall, Silence, 4000, 1000)));
+    assert!(rig.engine.is_crossfading_out(id(10)));
+    assert_eq!(rig.state(10), CueState::Idle, "not in the show");
+}
+
+/// A child that has left is over as it falls silent, though its voice would play on: moved on by hand,
+/// pressed again with nothing to come, or told a longer end. Its voice is stopped there.
+#[test]
+fn the_voice_of_a_child_that_has_left_ends_with_its_fall() {
+    let mut rig = blending(blended(1.0, false, vec![sound(10)]), &[]);
+    rig.start(0, 1);
+    rig.start(2000, 1);
+    rig.start(2100, 1);
+    let end = rig.tick(3000);
+    assert_eq!(stopped_voices(&end), [id(10)]);
+    assert_eq!(running_at(&end, 2), Some(3000));
+
+    let p = blended(1.0, false, vec![sound(10), sound(11)]);
+    let mut rig = blending(p, &[(10, 5000), (11, 9000)]);
+    rig.start(0, 1);
+    lasts(&mut rig, 0, 10, 5000);
+    rig.tick(4000);
+    lasts(&mut rig, 4100, 10, 6000);
+    let end = rig.tick(5000);
+    assert_eq!(stopped_voices(&end), [id(10)]);
+    assert_eq!(changes(&end, 10), [(CueState::Idle, 5000)]);
+}
+
+/// A group too short for the crossfade, started on its own, keeps only its pre-wait and reports no state.
+/// The playlist's mark is on it for as long, as a start would wait for it, and no longer.
+#[test]
+fn the_mark_follows_the_pre_wait_of_a_group_too_short_to_crossfade() {
+    let short = timed(grp(10, GroupMode::Timeline, vec![sound(20)]), 2.0, 0.0, DNC);
+    let mut rig = blending(
+        blended(1.0, false, vec![short, sound(11)]),
+        &[(20, 500), (11, 5000)],
+    );
+    assert_eq!(rig.problems(10), [CueProblem::ShorterThanCrossfade]);
+    let next = |rig: &Rig| rig.engine.next_in_playlist(id(1));
+    assert_eq!(next(&rig), Some(id(11)));
+    rig.start(0, 10);
+    assert_eq!(next(&rig), Some(id(10)));
+    rig.tick(1999);
+    assert_eq!(next(&rig), Some(id(10)));
+    rig.tick(2000);
+    assert_eq!(next(&rig), Some(id(11)));
+}
+
+/// Plays on to `to`, each voice told its length as it starts. All that was said, `said` first.
+fn plays_on(
+    rig: &mut Rig,
+    lengths: &[(u128, u64)],
+    mut said: Vec<Action>,
+    to: SampleTime,
+) -> Vec<Action> {
+    let mut all = vec![];
+    loop {
+        let begun = voice_starts(&said);
+        all.append(&mut said);
+        for (cue, at, _) in begun {
+            if let Some((n, length)) = lengths.iter().find(|(n, _)| id(*n) == cue) {
+                all.extend(lasts(rig, at, *n, *length));
+            }
+        }
+        match rig.engine.next_deadline() {
+            Some(at) if at <= to => said = rig.tick(at),
+            _ => return all,
+        }
+    }
+}
+
+/// A crossfading playlist (1 s) of the group 10 and the 5 s sound 13.
+fn into_13(mode: GroupMode, inner: &[u128]) -> (Rig, Vec<(u128, u64)>) {
+    let mut n = grp(10, mode, inner.iter().copied().map(sound).collect());
+    n.second_trigger = SecondTrigger::PlayPrevious;
+    let mut lengths: Vec<_> = inner.iter().map(|n| (*n, 5000)).collect();
+    lengths.push((13, 5000));
+    let rig = blending(blended(1.0, false, vec![n, sound(13)]), &lengths);
+    (rig, lengths)
+}
+
+/// Where 13 comes in, where the group before it is over, and where what follows the playlist starts.
+fn around_13(rig: &mut Rig, lengths: &[(u128, u64)], said: Vec<Action>) -> [Option<u64>; 3] {
+    let said = plays_on(rig, lengths, said, 60_000);
+    let over = changes(&said, 10).into_iter().rev();
+    let over = over.filter(|(s, _)| *s == CueState::Idle).map(|c| c.1);
+    [running_at(&said, 13), over.min(), running_at(&said, 2)]
+}
+
+/// What a group plays was moved back: the next child of the playlist around it starts a crossfade
+/// before the group is over now, not before it would have been.
+#[test]
+fn the_next_child_waits_for_a_group_moved_back_inside() {
+    let (mut rig, lengths) = into_13(playlist(false, false), &[20, 21, 22]);
+    let said = rig.start(0, 1);
+    plays_on(&mut rig, &lengths, said, 10_999);
+    let said = rig.start(11_000, 10);
+    assert_eq!(voice_starts(&said), [(id(21), 11_000, 0)]);
+    assert_eq!(
+        around_13(&mut rig, &lengths, said),
+        [Some(20_000), Some(21_000), Some(25_000)]
+    );
+
+    // A sound in a timeline, back to its start.
+    let (mut rig, lengths) = into_13(TIMELINE, &[20]);
+    let said = rig.start(0, 1);
+    plays_on(&mut rig, &lengths, said, 2999);
+    let (cue, position) = (id(20), 0.0);
+    let mut said = rig.at(3000, Input::Seek { cue, position });
+    said.extend(lasts(&mut rig, 3000, 20, 5000));
+    assert_eq!(
+        around_13(&mut rig, &lengths, said),
+        [Some(7000), Some(8000), Some(12_000)]
+    );
+}
+
+/// What a group plays is paused as its join comes: when it is over nobody knows, so the next child
+/// starts as it is. Resumed before that, the join is as much later.
+#[test]
+fn the_next_child_waits_for_a_group_paused_inside() {
+    for (mode, inner, paused, resumed, came) in [
+        (
+            playlist(false, false),
+            &[20, 21, 22][..],
+            11_000,
+            17_000,
+            [21_000, 21_000, 26_000],
+        ),
+        (
+            playlist(false, false),
+            &[20, 21, 22],
+            11_000,
+            12_000,
+            [15_000, 16_000, 20_000],
+        ),
+        (
+            playlist(false, false),
+            &[20, 21, 22],
+            6000,
+            8000,
+            [16_000, 17_000, 21_000],
+        ),
+        (TIMELINE, &[20], 3000, 9000, [11_000, 11_000, 16_000]),
+        (ENTER, &[20], 3000, 3500, [4500, 5500, 9500]),
+    ] {
+        let (mut rig, lengths) = into_13(mode, inner);
+        let said = rig.start(0, 1);
+        plays_on(&mut rig, &lengths, said, paused);
+        let n = inner.iter().find(|n| rig.state(**n) == CueState::Running);
+        let n = *n.unwrap();
+        let mut said = rig.pause(paused, n);
+        said.extend(plays_on(&mut rig, &lengths, vec![], resumed));
+        assert_eq!(running_at(&said, 13), None, "{mode:?} {paused}");
+        said = rig.resume(resumed, n);
+        assert_eq!(
+            around_13(&mut rig, &lengths, said),
+            came.map(Some),
+            "{mode:?} {paused}"
+        );
+    }
+}
+
+/// A group whose last sound fades out to a stop ends the list, as without a crossfade: nothing joins it.
+#[test]
+fn nothing_joins_a_group_that_is_being_stopped_inside() {
+    let (mut rig, lengths) = into_13(TIMELINE, &[20]);
+    let said = rig.start(0, 1);
+    plays_on(&mut rig, &lengths, said, 3500);
+    let (cue, fade_out) = (id(20), fade(1.0));
+    let said = rig.at(3500, Input::Stop { cue, fade_out });
+    assert_eq!(
+        around_13(&mut rig, &lengths, said),
+        [None, Some(4500), None]
+    );
+}
+
+/// A group that is over sooner than it would have been is followed at once.
+#[test]
+fn the_next_child_starts_at_the_end_of_a_group_that_is_over_early() {
+    let (mut rig, lengths) = into_13(TIMELINE, &[20]);
+    let said = rig.start(0, 1);
+    plays_on(&mut rig, &lengths, said, 1000);
+    let said = rig.ended(1000, 20, 1000);
+    assert_eq!(
+        around_13(&mut rig, &lengths, said),
+        [Some(1000), Some(1000), Some(6000)]
+    );
+}
+
+/// The starts and ends of the sound `n`.
+fn spans(actions: &[Action], n: u128) -> Vec<(CueState, SampleTime)> {
+    let mut spans = changes(actions, n);
+    spans.retain(|(s, _)| matches!(s, CueState::Running | CueState::Idle));
+    spans
+}
+
+/// Its turn comes again while it still falls: it falls to the end, and the child ahead stays at full
+/// level until then and falls for what it has left.
+#[test]
+fn a_loop_does_not_cut_a_child_that_still_falls() {
+    use CueState::{Idle, Running};
+    // The playlist, and its first child by itself in one that does not run.
+    for start in [1, 10] {
+        let lengths = [(10, 10_000), (11, 4000)];
+        let mut rig = blending(blended(3.0, true, vec![sound(10), sound(11)]), &lengths);
+        let said = rig.start(0, start);
+        let said = plays_on(&mut rig, &lengths, said, 11_000);
+        assert_eq!(
+            spans(&said, 10),
+            [(Running, 0), (Idle, 10_000), (Running, 10_000)]
+        );
+        assert_eq!(spans(&said, 11), [(Running, 7000), (Idle, 11_000)]);
+        assert_eq!(stopped_voices(&said), []);
+        let falls: Vec<_> = (crosses(&said).into_iter())
+            .filter(|(_, side, ..)| *side == Fall)
+            .collect();
+        assert_eq!(
+            falls,
+            [
+                (id(10), Fall, Silence, 7000, 3000),
+                (id(11), Fall, Silence, 10_000, 1000)
+            ]
+        );
+    }
+}
+
+/// The one that came in fails at once, and the turn is the falling one's again: it falls to its end
+/// and starts then. Stopped instead, the list is over.
+#[test]
+fn a_child_that_falls_is_heard_out_when_the_next_one_fails() {
+    use CueState::{Idle, Running};
+    let failed = |start: u128| {
+        let lengths = [(10, 5000), (11, 5000)];
+        let mut rig = blending(blended(1.0, true, vec![sound(10), sound(11)]), &lengths);
+        let said = rig.start(0, start);
+        plays_on(&mut rig, &lengths, said, 4000);
+        let (cue, run) = (id(11), rig.run(11));
+        let reason = BrokenReason::StreamFailed;
+        let said = rig.at(4050, Input::StartFailed { cue, run, reason });
+        assert_eq!(voice_starts(&said), []);
+        assert_eq!(stopped_voices(&said), [id(11)]);
+        (rig, lengths)
+    };
+    for start in [1, 10] {
+        let (mut rig, lengths) = failed(start);
+        let said = plays_on(&mut rig, &lengths, vec![], 6000);
+        assert_eq!(spans(&said, 10), [(Idle, 5000), (Running, 5000)]);
+        assert_eq!(stopped_voices(&said), []);
+    }
+    let (mut rig, lengths) = failed(1);
+    let mut said = rig.stop(4100, 10);
+    said.extend(plays_on(&mut rig, &lengths, vec![], 20_000));
+    assert_eq!(voice_starts(&said), []);
+    assert_eq!(rig.state(1), CueState::Idle);
+    // Paused with it: neither goes on until they are resumed.
+    let (mut rig, lengths) = failed(1);
+    rig.pause(4100, 1);
+    assert_eq!(rig.engine.next_deadline(), None);
+    let mut said = rig.resume(6100, 1);
+    said = plays_on(&mut rig, &lengths, said, 8000);
+    assert_eq!(voice_starts(&said), [(id(10), 7000, 0)]);
+}
+
+/// By hand a child that still falls is cut and starts at once. So is one paused as it falls when its
+/// turn comes, as its fall has no end: it is silent.
+#[test]
+fn a_child_that_falls_is_started_again_by_hand() {
+    let lengths = [(10, 9000), (11, 9000)];
+    let mut rig = blending(blended(1.0, true, vec![sound(10), sound(11)]), &lengths);
+    let said = rig.start(0, 1);
+    plays_on(&mut rig, &lengths, said, 2000);
+    rig.start(2000, 1);
+    let back = rig.start(2100, 1);
+    assert_eq!(stopped_voices(&back), [id(10)]);
+    assert_eq!(voice_starts(&back), [(id(10), 2100, 0)]);
+
+    let lengths = [(10, 10_000), (11, 4000)];
+    let mut rig = blending(blended(3.0, true, vec![sound(10), sound(11)]), &lengths);
+    let said = rig.start(0, 1);
+    plays_on(&mut rig, &lengths, said, 7500);
+    rig.pause(7500, 10);
+    let said = plays_on(&mut rig, &lengths, vec![], 8000);
+    assert_eq!(voice_starts(&said), [(id(10), 8000, 0)]);
+}
+
+/// Whatever a group is made of and whatever is done to the cues in it, the next child of the playlist
+/// around it comes in no sooner than the crossfade before the group is over, and no later than that.
+#[test]
+fn a_random_group_is_joined_by_when_it_is_over() {
+    const X: u64 = 700;
+    let (mut met, mut moved) = (0, 0);
+    for seed in 1..=1500_u64 {
+        let mut draw = Draw(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let (mut next, mut lengths) = (11, Lengths::new());
+        let mut n = grp(
+            10,
+            [TIMELINE, ENTER, playlist(false, false)][draw.below(3) as usize],
+            draw.cues(&mut next, &mut lengths, 2),
+        );
+        fn vary(c: &mut Cue, draw: &mut Draw) {
+            if let CueKind::Group { crossfade, .. } = &mut c.kind {
+                (crossfade.on, crossfade.duration) = (draw.below(2) == 0, 0.4);
+                c.second_trigger = match draw.below(2) {
+                    0 => SecondTrigger::PlayNext,
+                    _ => SecondTrigger::PlayPrevious,
+                };
+                children_mut(c).iter_mut().for_each(|c| vary(c, draw));
+            }
+        }
+        vary(&mut n, &mut draw);
+        lengths.insert(900, 5000);
+        let all: Vec<_> = lengths.iter().map(|(n, l)| (*n, *l)).collect();
+        let mut rig = blending(blended(X as f64 / 1000.0, false, vec![n, sound(900)]), &all);
+        let mut said = rig.start(0, 1);
+        let (mut now, mut acts, mut last) = (0, draw.below(5), 0);
+        let mut told = vec![];
+        for _ in 0..12 {
+            now += 300 + draw.below(2500);
+            told.extend(plays_on(&mut rig, &all, said, now));
+            said = vec![];
+            if acts == 0 || running_at(&told, 900).is_some() || !rig.state(10).is_active() {
+                continue;
+            }
+            acts -= 1;
+            let running: Vec<u128> = (11..next).filter(|n| rig.state(*n).is_active()).collect();
+            let paused: Vec<u128> = (11..next)
+                .filter(|n| rig.state(*n) == CueState::Paused)
+                .collect();
+            if running.is_empty() {
+                continue;
+            }
+            last = now;
+            let n = running[draw.below(running.len() as u64) as usize];
+            said = match draw.below(4) {
+                0 => rig.pause(now, n),
+                1 if !paused.is_empty() => rig.resume(now, paused[0]),
+                2 if rig.state(n) == CueState::Running && lengths.contains_key(&n) => {
+                    let (cue, position) = (id(n), 0.0);
+                    let mut did = rig.at(now, Input::Seek { cue, position });
+                    did.extend(lasts(&mut rig, now, n, lengths[&n]));
+                    did
+                }
+                _ => rig.start(now, n),
+            };
+        }
+        for n in 10..next {
+            if rig.state(n) == CueState::Paused {
+                said.extend(rig.resume(now, n));
+            }
+        }
+        told.extend(plays_on(&mut rig, &all, said, now + 60_000));
+        let over = changes(&told, 10);
+        let over = over.iter().rev().find(|(s, _)| *s == CueState::Idle);
+        let (Some(came), Some((_, over))) = (running_at(&told, 900), over) else {
+            continue;
+        };
+        let shows = || format!("seed {seed}: {came} {over}, {:?}", rig.ws.cue_lists);
+        assert!(came + X >= *over && came <= *over, "{}", shows());
+        met += u64::from(came < *over);
+        moved += u64::from(came < *over && last > 0);
+    }
+    assert!(met > 300 && moved > 100, "{met} {moved}");
+}
+
+/// Nested as deep as can be, a group is looked at in one go as its join comes.
+#[test]
+fn a_deep_nest_is_joined_by_when_it_is_over() {
+    let nest = |depth: u128| {
+        (0..depth).fold(sound(100), |inner, k| {
+            grp(200 + k, playlist(false, false), vec![inner])
+        })
+    };
+    let lengths = [(100, 5000), (13, 5000)];
+    let children = vec![nest(28), sound(13)];
+    let mut rig = blending(blended(1.0, false, children), &lengths);
+    let said = rig.start(0, 1);
+    let said = plays_on(&mut rig, &lengths, said, 20_000);
+    assert_eq!(running_at(&said, 13), Some(4000));
+}
+
+/// A group of cues that are all disarmed is waited for as long as its own pre-wait, crossfade or not:
+/// the playlist it is in lasts that much longer.
+#[test]
+fn a_group_of_disarmed_cues_counts_with_its_pre_wait() {
+    let mut off = sound(20);
+    off.armed = false;
+    let empty = timed(grp(12, TIMELINE, vec![off]), 1.0, 0.0, DNC);
+    let mut inner = blended(0.4, false, vec![sound(11), empty]);
+    inner.id = id(10);
+    let lengths = [(11, 3500), (20, 1000), (13, 5000)];
+    let mut rig = blending(blended(0.7, false, vec![inner, sound(13)]), &lengths);
+    let said = rig.start(0, 1);
+    // 12 waits from 3100 to 4100.
+    assert_eq!(
+        around_13(&mut rig, &lengths, said),
+        [Some(3400), Some(4100), Some(8400)]
+    );
+}
+
+/// A disarmed child that waits in a run of its own, and would be started afresh, is passed over like any
+/// disarmed one: no second wait, and no gap for it. The mark says so too.
+#[test]
+fn a_disarmed_child_on_its_own_way_is_passed_over_in_a_crossfading_playlist() {
+    let mut off = timed(sound(10), 1.0, 0.0, DNC);
+    off.armed = false;
+    off.second_trigger = SecondTrigger::HardStopAndRestart;
+    let p = blended(1.0, false, vec![off, sound(11)]);
+    let mut rig = blending(p, &[(10, 5000), (11, 5000)]);
+    rig.start(0, 10);
+    assert_eq!(rig.engine.state(id(10)), CueState::PreWaiting);
+    assert_eq!(rig.engine.next_in_playlist(id(1)), Some(id(11)));
+    let said = rig.start(500, 1);
+    assert_eq!(voice_starts(&said), [(id(11), 500, 0)]);
 }

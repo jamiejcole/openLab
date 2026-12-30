@@ -572,7 +572,14 @@ fn timed(mut c: Cue, mode: ContinueMode) -> Cue {
 }
 
 fn grp(n: u128, mode: GroupMode, children: Vec<Cue>) -> Cue {
-    cue(n, CueKind::Group { mode, children })
+    cue(
+        n,
+        CueKind::Group {
+            crossfade: Default::default(),
+            mode,
+            children,
+        },
+    )
 }
 
 fn at(parent: Option<u128>, index: usize) -> Position {

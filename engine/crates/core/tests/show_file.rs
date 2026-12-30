@@ -60,7 +60,15 @@ fn example_older() -> Workspace {
                     **effects = Default::default();
                     **picture_effects = Default::default();
                 }
-                CueKind::Group { children, .. } => without_effects(children),
+                // Nor a playlist's crossfade.
+                CueKind::Group {
+                    crossfade,
+                    children,
+                    ..
+                } => {
+                    **crossfade = Default::default();
+                    without_effects(children);
+                }
                 _ => {}
             }
         }
@@ -1682,6 +1690,45 @@ fn group_mode() -> impl Strategy<Value = GroupMode> {
     ]
 }
 
+fn crossfade_side() -> impl Strategy<Value = CrossfadeSide> {
+    (
+        any::<bool>(),
+        0.0f64..0.5,
+        0.5f64..=1.0,
+        option::of(0.1f64..0.9),
+    )
+        .prop_map(|(linear, start, end, point)| {
+            let mut side = CrossfadeSide {
+                start,
+                end: end.max(start + 0.001),
+                ..CrossfadeSide::default()
+            };
+            if linear {
+                side.shape.kind = CurveType::Linear;
+            }
+            side.shape.points = point.map(|t| CurvePoint { t, v: t }).into_iter().collect();
+            side
+        })
+}
+
+fn playlist_crossfade() -> impl Strategy<Value = PlaylistCrossfade> {
+    prop_oneof![
+        Just(PlaylistCrossfade::default()),
+        (
+            any::<bool>(),
+            0.0f64..=100.0,
+            crossfade_side(),
+            crossfade_side()
+        )
+            .prop_map(|(on, duration, fade_out, fade_in)| PlaylistCrossfade {
+                on,
+                duration,
+                fade_out,
+                fade_in,
+            }),
+    ]
+}
+
 fn color() -> impl Strategy<Value = CueColor> {
     proptest::sample::select(CueColor::ALL.to_vec())
 }
@@ -1827,8 +1874,13 @@ fn with_common(kind: impl Strategy<Value = CueKind>) -> impl Strategy<Value = Cu
 fn any_cue() -> impl Strategy<Value = Cue> {
     with_common(leaf_kind()).prop_recursive(4, 48, 4, |inner| {
         with_common(
-            (group_mode(), vec(inner, 0..4))
-                .prop_map(|(mode, children)| CueKind::Group { mode, children }),
+            (group_mode(), playlist_crossfade(), vec(inner, 0..4)).prop_map(
+                |(mode, crossfade, children)| CueKind::Group {
+                    mode,
+                    crossfade: Box::new(crossfade),
+                    children,
+                },
+            ),
         )
     })
 }
@@ -3113,4 +3165,115 @@ fn show_mode_leaves_a_workspace_weight_as_it_is() {
     let off = workspace_weight(&ws, usize::MAX).unwrap();
     ws.show_mode = true;
     assert_eq!(workspace_weight(&ws, usize::MAX).unwrap(), off);
+}
+
+// ---- a playlist's crossfade ----------------------------------------------------------------
+
+/// A show of one playlist, and the playlist's crossfade.
+fn playlist_show(crossfade: PlaylistCrossfade) -> Workspace {
+    let mode = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    workspace(vec![cue(
+        1,
+        CueKind::Group {
+            mode,
+            crossfade: Box::new(crossfade),
+            children: vec![],
+        },
+    )])
+}
+
+fn crossfade_in(ws: &Workspace) -> &PlaylistCrossfade {
+    match &ws.cue_lists[0].cues[0].kind {
+        CueKind::Group { crossfade, .. } => crossfade,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_crossfade_is_written_only_when_it_differs_and_reads_back_the_same() {
+    let plain = save_show(&playlist_show(PlaylistCrossfade::default())).unwrap();
+    assert!(!plain.contains("crossfade"), "{plain}");
+    let loaded = load_show(&plain).unwrap();
+    assert_eq!(
+        crossfade_in(&loaded.workspace),
+        &PlaylistCrossfade::default()
+    );
+
+    // Off, but with a time of its own: kept.
+    let mut set = PlaylistCrossfade {
+        duration: 7.5,
+        ..PlaylistCrossfade::default()
+    };
+    set.fade_in.end = 0.5;
+    let ws = playlist_show(set.clone());
+    let text = save_show(&ws).unwrap();
+    let loaded = load_show(&text).unwrap();
+    assert_eq!(loaded.warnings, vec![]);
+    assert_eq!(crossfade_in(&loaded.workspace), &set);
+    assert_eq!(save_show(&loaded.workspace).unwrap(), text);
+
+    // A part left out of the key is that of a new group.
+    let mut doc: serde_json::Value = serde_json::from_str(&plain).unwrap();
+    doc["workspace"]["cue_lists"][0]["cues"][0]["kind"]["crossfade"] =
+        serde_json::json!({ "on": true });
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(loaded.warnings, vec![]);
+    let on = PlaylistCrossfade {
+        on: true,
+        ..PlaylistCrossfade::default()
+    };
+    assert_eq!(crossfade_in(&loaded.workspace), &on);
+}
+
+#[test]
+fn a_bad_crossfade_opens_with_safe_values_and_a_warning_each() {
+    let text = save_show(&playlist_show(PlaylistCrossfade::default())).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for (time, held) in [(-2.0, 0.0), (1.0e12, MAX_TIME)] {
+        doc["workspace"]["cue_lists"][0]["cues"][0]["kind"]["crossfade"] = serde_json::json!({
+            "on": true,
+            "duration": time,
+            "fade_out": { "start": 0.8, "end": 0.2 },
+            "fade_in": {
+                "shape": { "type": "custom", "parameter": 1.0, "points": [{ "t": 2.0, "v": 0.5 }] },
+                "start": 0.0,
+                "end": 3.0
+            }
+        });
+        let loaded = load_show(&doc.to_string()).unwrap();
+        let fields: Vec<_> = (loaded.warnings.iter())
+            .filter_map(|w| match w.kind {
+                IssueKind::InvalidValue { field } => Some(field),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "crossfade.duration",
+                "crossfade.fade_out",
+                "crossfade.fade_in"
+            ]
+        );
+        let expected = PlaylistCrossfade {
+            on: true,
+            duration: held,
+            ..PlaylistCrossfade::default()
+        };
+        assert_eq!(crossfade_in(&loaded.workspace), &expected);
+        assert!(loaded.warnings[0].to_string().contains("crossfade time"));
+        save_show(&loaded.workspace).unwrap();
+    }
+    // What a file cannot hold, a value made in memory can.
+    for time in [f64::NAN, f64::INFINITY] {
+        let mut crossfade = PlaylistCrossfade {
+            duration: time,
+            ..PlaylistCrossfade::default()
+        };
+        assert_eq!(crossfade.repair(), ["crossfade.duration"]);
+        assert_eq!(crossfade.duration, 3.0);
+    }
 }

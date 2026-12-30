@@ -413,6 +413,8 @@ fn transport_class(action: &TransportAction) -> GuestClass {
         | TransportAction::Resume { .. }
         | TransportAction::Load { .. }
         | TransportAction::Seek { .. }
+        | TransportAction::PlaylistNext { .. }
+        | TransportAction::PlaylistPrevious { .. }
         | TransportAction::RevertFade { .. }
         // A GO on the list, or a load of the cart.
         | TransportAction::StartList { .. }
@@ -695,6 +697,7 @@ fn property_class(property: &CueProperty) -> GuestClass {
         | CueProperty::DuckOthers { .. }
         | CueProperty::Target { .. }
         | CueProperty::GroupMode { .. }
+        | CueProperty::Crossfade { .. }
         | CueProperty::Kind { .. }
         | CueProperty::KindFields { .. }
         | CueProperty::Media { .. }
@@ -878,6 +881,7 @@ impl Files<'_> {
             | CueProperty::DuckOthers { .. }
             | CueProperty::Target { .. }
             | CueProperty::GroupMode { .. }
+            | CueProperty::Crossfade { .. }
             | CueProperty::Stage { .. }
             | CueProperty::Effects { .. }
             | CueProperty::EditEffects { .. }

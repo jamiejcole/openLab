@@ -5,7 +5,7 @@
   "appearance": "light",
   "steps": [
     {"select": "3"},
-    {"tab": "mode"},
+    {"tab": "playlist"},
     {"click": "inspector-group-loop"},
     {"select": "3"},
     {"key": "left"},

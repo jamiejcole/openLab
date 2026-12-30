@@ -29,7 +29,10 @@ use openlab_core::protocol::{
     ResultData, ServerMessage, Snapshot, Standby, StandbyHead, TransportAction, WireCueState,
     WireProblem, WireWarning,
 };
-use openlab_core::{Command, CueKind, CueProperty, MediaRef, Workspace, load_show, save_show};
+use openlab_core::{
+    Command, CrossfadeSide, CueKind, CueProperty, CurvePoint, CurveShape, CurveType, GroupMode,
+    MediaRef, PlaylistCrossfade, Workspace, load_show, save_show,
+};
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{DocHook, DocSource, Inbox, ManualClock, SaveHook, reply_channel};
 use openlab_engine::persist::{JobKind, write_recovery};
@@ -224,6 +227,69 @@ fn open(path: &Path) -> Request {
         recovery: None,
         standby: None,
     }
+}
+
+/// A playlist's crossfade is in the file and comes back with the show; a time or ends a file
+/// may not hold open with a warning each and safe values.
+#[test]
+fn save_reopen_import() {
+    let side = |kind, t, v, start, end| CrossfadeSide {
+        shape: CurveShape {
+            kind,
+            points: vec![CurvePoint { t, v }],
+            ..CurveShape::default()
+        },
+        start,
+        end,
+    };
+    let crossfade = PlaylistCrossfade {
+        on: true,
+        duration: 5.0,
+        fade_out: side(CurveType::Linear, 0.5, 0.4, 0.25, 0.75),
+        fade_in: side(CurveType::Custom, 0.625, 0.2, 0.0, 0.8),
+    };
+    let mut ws = memo_ws("one", &[1]);
+    ws.cue_lists[0].cues.push(cue(
+        2,
+        CueKind::Group {
+            mode: GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            crossfade: Box::new(crossfade.clone()),
+            children: vec![],
+        },
+    ));
+    let mut r = saved_rig(ws);
+    let path = r.env.show_path();
+    let of = |s: &OfflineShow| match &s.control().workspace().find_cue(id(2)).unwrap().kind {
+        CueKind::Group { crossfade, .. } => (**crossfade).clone(),
+        other => panic!("{other:?}"),
+    };
+    // The repairs a reopened show reports.
+    let reopen = |r: &mut Rig| -> usize {
+        let replies = request(&mut r.s, open(&path));
+        ok_result(&replies);
+        (snapshot(&replies).warnings.iter())
+            .filter(|w| matches!(w, WireWarning::Notice { code, .. } if code == "load_repair"))
+            .count()
+    };
+    ok_result(&request(&mut r.s, Request::New {}));
+    assert_eq!(reopen(&mut r), 0);
+    assert_eq!(of(&r.s), crossfade);
+
+    let mut file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let held = &mut file["workspace"]["cue_lists"][0]["cues"][1]["kind"]["crossfade"];
+    held["duration"] = serde_json::json!(-2.0);
+    held["fade_out"]["start"] = serde_json::json!(0.9);
+    ok_result(&request(&mut r.s, Request::New {}));
+    fs::write(&path, file.to_string()).unwrap();
+    assert_eq!(reopen(&mut r), 2);
+    let safe = of(&r.s);
+    assert_eq!((safe.on, safe.duration), (true, 0.0));
+    assert_eq!((safe.fade_out.start, safe.fade_out.end), (0.0, 1.0));
+    assert_eq!(safe.fade_in, crossfade.fade_in);
 }
 
 #[test]

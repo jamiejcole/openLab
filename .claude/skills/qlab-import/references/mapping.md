@@ -113,7 +113,8 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `FadeCue` or `ResetCue` with `targetMode` 1 (an output patch) | aimed at the patch `uniqueIDForSettingsTargetMode` became (`target_type` patch); not found: no patch, a `target` note. A Fade's live level cells become `patch_levels`: row 0 column 0 the master, row r column 0 cue output r-1, row 0 column c device output c-1, the rest crosspoints (`patch_fade_cell`) | synthetic archive test |
 | `FadeCue` or `ResetCue` with `targetMode` 2 or more (an audio map) | unsupported, `patch_target` | assumed |
 | `GroupCue` `groupMode` 1 / 2 / 3 / 4 / 6 | start first and enter / start first and go to next / timeline / start random / playlist (`playlistLoop`, `playlistShuffle`); 0 nested: timeline | groups-triggers G1-G6 |
-| `GroupCue` `playlistCrossfade` | dropped | groups-triggers G6 |
+| Playlist `GroupCue` `playlistCrossfade`, `playlistCrossfadeDuration` | `crossfade.on`, `duration` (not finite or unreadable: 3 s; out of range: held to it; with a note) | groups-triggers G6 (switch, time) |
+| `playlistOutFade` (`shapes.downShape`), `playlistInFade` (`shapes.upShape`) | `fade_out`, `fade_in`: the shape as a Fade's; the first and last points are `start` and `end`, the points between are restated as parts of that stretch. Unreadable or unsupported: the S-curve; ends out of order or range: the whole time; each with a note. Not read: domain mode (0), `playlistOffsetTime` (minus the time) | the built-in test; moved ends and points assumed (Q2218) |
 | `StartCue`, `PauseCue`, `ResetCue`, `ArmCue`, `DisarmCue` | same, target only | cue-types 3, 5, 7, 10, 11 |
 | `StopCue` | Stop, no fade | cue-types 4 |
 | `LoadCue` `loadTime` | Load `load_to_time` | cue-types 6 (0.75) |

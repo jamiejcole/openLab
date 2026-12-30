@@ -10,6 +10,7 @@ mod audition;
 mod broken;
 mod control;
 mod cross_check;
+mod crossfade;
 mod edits;
 mod effects;
 mod event;
@@ -571,6 +572,7 @@ impl CueEngine {
             }
             self.shape.record(ws, self.unsignalled_model_changes());
             self.follow_duration_edits(&mut cx);
+            self.follow_crossfades(&mut cx);
         }
         self.yield_to_show(&mut cx);
         if self.how == queue::How::Moment {
@@ -625,6 +627,9 @@ impl CueEngine {
             let Slot::Active(run) = slot else { continue };
             run.committed = run.committed.min(now);
             run.paused_on_old_clock |= run.paused_at.is_some_and(|at| at > now);
+            if let Some(blend) = run.blend.as_mut() {
+                blend.clock_went_back(now);
+            }
             for level in run.levels.values_mut() {
                 level.start = level.start.min(now);
             }
@@ -905,6 +910,11 @@ impl CueEngine {
                     self.start(cue, cx.now, self.new_route(), cx);
                 }
             }
+            Input::PlaylistSkip { cue, back } => {
+                if self.known(cue, cx) {
+                    self.skip_asked(cue, back, cx);
+                }
+            }
             Input::TriggerReleased { cue } => {
                 if self.known(cue, cx) {
                     self.trigger_released(cue, cx);
@@ -984,7 +994,9 @@ impl CueEngine {
                         changed.push(cue);
                     }
                 }
+                self.judge_lengths(&changed, cx);
                 self.aim_again(&changed, cx);
+                self.follow_group_ends(&changed, cx);
             }
             Input::CuePassLengths { lengths } => {
                 for (cue, length) in lengths {
