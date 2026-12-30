@@ -1774,6 +1774,9 @@ struct Run {
     /// Playlists whose mode was edited from shuffled: a pass begun shuffled keeps its order to
     /// its end, so list order does not tell which child comes next.
     edited_from_shuffled: BTreeSet<CueId>,
+    /// Groups whose children were put in another order: a child on its way out may now come after the
+    /// one its playlist went to, so play next goes to it again, as the mark says.
+    reordered: BTreeSet<CueId>,
     /// Cues' own panics under way (`PanicCue`): when their fade ends, the cues they fade out (the
     /// cue and those inside it), and which of those have been started again since.
     cue_panics: Vec<CuePanic>,
@@ -1851,6 +1854,7 @@ impl Run {
             held_in_playlist: BTreeSet::new(),
             moved_out_of: Vec::new(),
             edited_from_shuffled: BTreeSet::new(),
+            reordered: BTreeSet::new(),
             cue_panics: Vec::new(),
             own_panics: false,
             reached: BTreeSet::new(),
@@ -3395,6 +3399,7 @@ impl Run {
                 {
                     if s.b.is_multiple_of(2) {
                         children.reverse();
+                        self.reordered.insert(target);
                     } else if s.b % 8 == 7 {
                         *blend = crossfade(!blend.on, s.b / 8);
                     } else {
@@ -3779,7 +3784,22 @@ impl Run {
                     .collect(),
                 _ => BTreeSet::new(),
             };
-            Some((cue, self.engine.run_of(cue), option, applies, idle_children))
+            let falling: BTreeSet<CueId> = match &model.kind {
+                CueKind::Group { children, .. } if self.reordered.contains(&cue) => children
+                    .iter()
+                    .map(|c| c.id)
+                    .filter(|c| self.engine.is_crossfading_out(*c))
+                    .collect(),
+                _ => BTreeSet::new(),
+            };
+            Some((
+                cue,
+                self.engine.run_of(cue),
+                option,
+                applies,
+                idle_children,
+                falling,
+            ))
         });
         let stepping = matches!(
             input,
@@ -3829,7 +3849,7 @@ impl Run {
                 );
             }
         }
-        if let Some((cue, run, option, applies, idle_children)) = before {
+        if let Some((cue, run, option, applies, idle_children, falling)) = before {
             let actions = &self.raw[start..];
             let restarted = actions.iter().any(|a| match a {
                 Action::StartVoice { cue: c, .. }
@@ -4003,7 +4023,7 @@ impl Run {
                                 })
                         {
                             prop_assert!(
-                                started_at > stopped_at,
+                                started_at > stopped_at || falling.contains(&started),
                                 "play next went round playlist {} that does not loop: {} stopped, {} started; inside {:?}",
                                 cue,
                                 stopped,
