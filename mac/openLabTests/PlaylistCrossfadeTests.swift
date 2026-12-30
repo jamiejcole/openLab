@@ -82,9 +82,13 @@ final class PlaylistCrossfadeTests: XCTestCase {
     }
 
     /// Presses the graph at `from`, on whatever view is under the pointer there, and drags to each of `to`.
-    private func drag(from: NSPoint, to: [NSPoint] = []) throws {
-        let frame = try XCTUnwrap(panel.graph.superview)
-        let hit = try XCTUnwrap(panel.graph.hitTest(frame.convert(from, from: panel.graph)))
+    private func drag(from: NSPoint, to: [NSPoint] = [], line: UInt = #line) throws {
+        let frame = try XCTUnwrap(panel.graph.superview, line: line)
+        XCTAssertFalse(panel.graph.isHiddenOrHasHiddenAncestor, "the graph is on screen", line: line)
+        let hit = try XCTUnwrap(
+            panel.graph.hitTest(frame.convert(from, from: panel.graph)),
+            "nothing under \(from) in \(panel.graph.bounds), tab \(vc.tabView.selectedTabViewItem?.identifier ?? "-")",
+            line: line)
         hit.mouseDown(with: try mouse(.leftMouseDown, from))
         for at in to { hit.mouseDragged(with: try mouse(.leftMouseDragged, at)) }
         hit.mouseUp(with: try mouse(.leftMouseUp, to.last ?? from))

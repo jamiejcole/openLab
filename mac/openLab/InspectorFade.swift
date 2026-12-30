@@ -264,8 +264,8 @@ final class FadeCurveView: NSView {
         let gap = FadeCurveSpec.pointGap
         let new =
             chosenEnd == .start
-            ? min(max(t, 0), now.upperBound - gap)...now.upperBound
-            : now.lowerBound...max(min(t, 1), now.lowerBound + gap)
+            ? min(max(t, 0), max(now.upperBound - gap, 0))...now.upperBound
+            : now.lowerBound...max(min(t, 1), min(now.lowerBound + gap, 1))
         guard new != now else { return }
         span = new
         onSpan?(new, phase)
