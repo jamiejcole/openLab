@@ -17649,8 +17649,14 @@ fn what_counts_in_a_groups_length_and_an_unknown_or_endless_child() {
         openlab_core::new_cue(gl(n), kind, s.store().workspace(), None).unwrap()
     };
     let mut fade = new(&s, 97, "fade");
-    if let CueKind::Fade { duration, .. } = &mut fade.kind {
-        *duration = 7.0;
+    if let CueKind::Fade {
+        duration,
+        target,
+        levels,
+        ..
+    } = &mut fade.kind
+    {
+        (*duration, *target, levels.master_db) = (7.0, Some(gl(B)), Some(-6.0));
     }
     add(&mut s, 1, fade);
     reads(&mut s, Field::Duration, &[(EMPTY, "00:07.00")], "a fade");
@@ -17684,11 +17690,10 @@ fn what_counts_in_a_groups_length_and_an_unknown_or_endless_child() {
     reads(&mut s, Field::Duration, &[(EMPTY, "00:00.00")], "unknown");
     s.edit(Command::RemoveCue { id: gl(99) });
     s.edit(Command::RemoveCue { id: gl(98) });
-    // The Fade has no target: a playlist plays none of it, and shows what it plays.
     reads(
         &mut s,
         Field::Duration,
-        &[(EMPTY, "00:06.00")],
+        &[(EMPTY, "00:13.00")],
         "known again",
     );
 }

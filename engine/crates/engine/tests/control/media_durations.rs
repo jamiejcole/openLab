@@ -759,6 +759,22 @@ fn what_counts_in_a_groups_length() {
     assert_eq!(length(&s, 16), Some(20.0));
     set(&mut s, 17, CueProperty::PreWait { value: 15.0 });
     assert_eq!(both(&s), (Some(35.0), Some(88.0)));
+    // A Fade counts its time.
+    for (n, parent, target) in [(95, 100, 1), (96, 200, 2)] {
+        let none = workspace(Vec::new());
+        let mut fade = openlab_core::new_cue(id(n), "fade", &none, None).unwrap();
+        if let CueKind::Fade {
+            duration,
+            target: at,
+            levels,
+            ..
+        } = &mut fade.kind
+        {
+            (*duration, *at, levels.master_db) = (40.0, Some(id(target)), Some(-6.0));
+        }
+        add(&mut s, parent, 0, fade);
+    }
+    assert_eq!(both(&s), (Some(40.0), Some(128.0)));
     // Crossfading: a skipped child (disarmed, too short, broken) adds nothing and takes off no
     // join; a Wait takes off only the join before it.
     let mut off = five(31);
@@ -789,14 +805,14 @@ fn an_unknown_or_endless_child() {
     let fs = FakeFs::new();
     let endless = |n| with_slices(ten(n), &[], 0);
     // A Mic cue with no duration runs until it is stopped.
-    let still = |n| crate::mic::mic(n, Some(1), 2, 1);
+    let mic = |n| crate::mic::mic(n, Some(1), 2, 1);
     let random = |n| group(n, GroupMode::StartRandom, vec![five(n + 1)]);
     let first = |n| group(n, GroupMode::StartFirstAndEnter, vec![five(n + 1)]);
     let mut cues = Vec::new();
     let mut lists = Vec::new();
     for (n, kid) in [
         (100, endless(101)),
-        (200, still(201)),
+        (200, mic(201)),
         (300, random(301)),
         (400, first(401)),
     ] {
@@ -806,7 +822,7 @@ fn an_unknown_or_endless_child() {
     cues.push(group(
         500,
         GroupMode::Timeline,
-        vec![five(550), endless(501), still(502), random(503)],
+        vec![five(550), endless(501), mic(502), random(503)],
     ));
     let mut ws = workspace(cues);
     ws.input_patches = vec![crate::mic::input_patch(1, crate::mic::DEVICE)];
@@ -822,6 +838,24 @@ fn an_unknown_or_endless_child() {
     assert_eq!(length(&s, 500), Some(10.0));
     assert_eq!(length(&s, 301), None);
     assert_eq!(length(&s, 401), None);
+    // So does a still: seen with a stage host, without which a picture cannot play.
+    let still = |n| {
+        let kind = serde_json::json!({
+            "type": "video", "media": file("png", b"x"), "stage": crate::video_effects::stage_id(),
+            "duration": null,
+        });
+        cue(n, serde_json::from_value(kind).unwrap())
+    };
+    let waits = |n| cue(n, CueKind::Wait { duration: 10.0 });
+    let cues = vec![
+        group(600, PLAYLIST, vec![waits(601), still(602)]),
+        group(700, GroupMode::Timeline, vec![waits(701), still(702)]),
+    ];
+    let mut rig = crate::video_effects::Rig::new(cues, false);
+    rig.s.settle_media();
+    assert_eq!(rig.s.control().snapshot().problems, []);
+    assert_eq!(length(&rig.s, 600), Some(0.0));
+    assert_eq!(length(&rig.s, 700), Some(10.0));
 }
 
 #[test]

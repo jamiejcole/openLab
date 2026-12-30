@@ -787,11 +787,13 @@ fn past_its_length_or_without_one() {
         s.transport(TransportAction::StopAll);
         s.run(SEC / 2);
     }
-    // Report only: a timeline shown as long as its disarmed child is over when what plays is.
+    // Report only: a timeline shown as long as its disarmed child has no time left to count,
+    // and is over when what plays is.
     assert_eq!(shown(&s, 30), Some(6.0));
     s.take_outbound();
     start(&mut s, 30);
-    counts(after(&mut s, 1.0, 30), 1.0, 6.0);
+    let item = after(&mut s, 1.0, 30).expect("an item");
+    assert!(item.elapsed > 0.9 && item.remaining.is_none(), "{item:?}");
     s.run(SEC * 3 / 2);
     assert_eq!(run_state(&s, 30), openlab_core::CueState::Idle);
 }

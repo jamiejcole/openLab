@@ -922,7 +922,12 @@ final class GroupLengthFlowTests: XCTestCase {
         expandAll()
         try await set(b, .kindFields(["start_time": .double(2), "last_slice_play_count": .int(2)]))
         await shows([empty: "00:06.00"], "duration", "trimmed and repeated")
-        _ = try await add(.fade, 96, to: empty, at: 1, ["duration": .double(7)])
+        let levels = JSONValue.object([
+            "master_db": .double(-6), "output_db": .array([]), "crosspoints": .array([]), "gangs": .array([]),
+            "input_db": .array([]),
+        ])
+        _ = try await add(
+            .fade, 96, to: empty, at: 1, ["duration": .double(7), "target": .string(b.raw), "levels": levels])
         await shows([empty: "00:07.00"], "duration", "a fade")
         try await send(.addInputPatch(InputPatchDevice.system.newPatchJSON(among: []).1, index: 0))
         try await send(
@@ -933,9 +938,8 @@ final class GroupLengthFlowTests: XCTestCase {
         await shows([empty: "00:07.00"], "duration", "ignored by a timeline")
         try await set(empty, .groupMode(type: "playlist", loop: false, shuffle: false))
         await shows([empty: "00:00.00"], "duration", "unknown")
-        // The Fade has no target: a playlist plays none of it, and shows what it plays.
         try await send(.removeCue(mic), .removeCue(still))
-        await shows([empty: "00:06.00"], "duration", "known again")
+        await shows([empty: "00:13.00"], "duration", "known again")
     }
 
     /// Flow `the_length_follows_edits_undo_and_late_files`.

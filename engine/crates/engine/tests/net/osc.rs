@@ -8393,12 +8393,37 @@ async fn osc_answers_group_lengths() {
         loop_,
         shuffle: false,
     };
+    let heard = |n, seconds: usize| {
+        let file = show::wav(&show::dc(seconds * show::RATE as usize, 0.5));
+        show::audio(n, &file, 0)
+    };
+    let mut endless = heard(72, 1);
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut endless.kind
+    {
+        *last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    // Crossfading over 3 s, with a child too short for that between two others.
+    let mut blended = group(
+        60,
+        playlist(false),
+        vec![heard(61, 10), heard(62, 1), heard(63, 10)],
+    );
+    if let CueKind::Group { crossfade, .. } = &mut blended.kind {
+        crossfade.on = true;
+        crossfade.duration = 3.0;
+    }
     let mut ws = workspace(vec![
         group(10, GroupMode::Timeline, vec![wait(11, 10.0), wait(12, 5.0)]),
         group(20, playlist(false), vec![wait(21, 100.0), wait(22, 50.0)]),
         group(30, GroupMode::StartRandom, vec![wait(31, 100.0)]),
         group(40, GroupMode::Timeline, vec![]),
         group(50, playlist(true), vec![wait(51, 0.05)]),
+        blended,
+        group(70, playlist(false), vec![wait(71, 5.0), endless]),
+        group(80, GroupMode::StartFirstAndEnter, Vec::new()),
     ]);
     ws.settings.osc_access = single_passcode("show");
     let real = RealLoop::start(ws).await;
@@ -8418,6 +8443,15 @@ async fn osc_answers_group_lengths() {
             assert_eq!(data(number, field).await, json!(length), "{number} {field}");
         }
         assert_eq!(data(number, "allowsEditingDuration").await, json!(false));
+    }
+    guard("the files to be read", async {
+        while data("60", "duration").await != json!(17.0) {}
+    })
+    .await;
+    for (number, length) in [("60", 17.0), ("50", 0.05), ("70", 0.0), ("80", 0.0)] {
+        for field in ["duration", "currentDuration"] {
+            assert_eq!(data(number, field).await, json!(length), "{number} {field}");
+        }
     }
     // A write changes nothing.
     for field in ["duration", "duration/+/1"] {
