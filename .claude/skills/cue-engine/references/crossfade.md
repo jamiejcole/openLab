@@ -15,7 +15,7 @@
 
 ## Who comes next
 - `playlist_next(ahead: Some(cue))` tries the join. `joins` refuses the child itself and a group of unknown length: then the playlist stays with the child ahead and goes on at its end, as without a crossfade.
-- With a crossfade a child that would not play (disarmed, static problem, broken) is passed over at once, its pre-wait too, so a join leaves no gap (`arrives`). Without one it keeps its timing.
+- With a crossfade a child that would not play (disarmed, static problem, broken) is passed over at once, its pre-wait too, so a join leaves no gap (`arrives`); so is one with a run of its own that a start would replace. Without one it keeps its timing.
 - The run that is gone on from has *left* (`Blend::left`): the playlist no longer waits for it. Its end is fixed where it falls silent, whatever its voice tells later, and never carries the playlist on (`child_action_done` is not called). If its voice has more to play (`cut`) a `StopVoice` ends it there; its effects end with it, no tail.
 - A child that still leaves when its turn comes again in the playlist's own course (`Step::Join`, `Over`) is not cut (`still_falls`): the child ahead stays at full level until that fall is over, then falls for what it has left.
   - With nothing ahead (it failed or is over) the leaving one is marked (`Blend::again`, `Turn::Again`): its end starts it again. Stopped, it ends the list; moved on by hand meanwhile, the mark counts for nothing.

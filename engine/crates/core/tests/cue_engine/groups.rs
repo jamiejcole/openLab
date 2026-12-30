@@ -4442,3 +4442,19 @@ fn a_group_of_disarmed_cues_counts_with_its_pre_wait() {
         [Some(3400), Some(4100), Some(8400)]
     );
 }
+
+/// A disarmed child that waits in a run of its own, and would be started afresh, is passed over like any
+/// disarmed one: no second wait, and no gap for it. The mark says so too.
+#[test]
+fn a_disarmed_child_on_its_own_way_is_passed_over_in_a_crossfading_playlist() {
+    let mut off = timed(sound(10), 1.0, 0.0, DNC);
+    off.armed = false;
+    off.second_trigger = SecondTrigger::HardStopAndRestart;
+    let p = blended(1.0, false, vec![off, sound(11)]);
+    let mut rig = blending(p, &[(10, 5000), (11, 5000)]);
+    rig.start(0, 10);
+    assert_eq!(rig.engine.state(id(10)), CueState::PreWaiting);
+    assert_eq!(rig.engine.next_in_playlist(id(1)), Some(id(11)));
+    let said = rig.start(500, 1);
+    assert_eq!(voice_starts(&said), [(id(11), 500, 0)]);
+}

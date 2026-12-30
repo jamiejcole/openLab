@@ -5,14 +5,14 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use crate::cue::{ContinueMode, Cue, CueKind, GroupMode};
+use crate::cue::{ContinueMode, Cue, CueKind, GroupMode, SecondTrigger};
 use crate::cue_index::CueContainer;
 use crate::model::{CueId, Workspace};
 use crate::tree;
 
 use super::audition::Route;
 use super::crossfade::{Turn, overlaps};
-use super::operations::StopHow;
+use super::operations::{StartPath, StopHow};
 use super::repeats::Act;
 use super::run::{Aim, Aimed, Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
 use super::time::SampleTime;
@@ -832,9 +832,13 @@ impl CueEngine {
     }
 
     /// Whether the child `c` of a playlist that crossfades plays if it is started now. One that has a
-    /// run of its own is asked by its start.
+    /// run of its own is asked by its start, unless that would begin a new one.
     fn arrives(&mut self, c: &Cue, route: Route, cx: &mut Ctx) -> bool {
-        if self.busy(c.id) && !self.is_leaving(c.id) {
+        let anew = matches!(
+            self.start_path(c),
+            StartPath::Fresh | StartPath::Trigger(SecondTrigger::HardStopAndRestart)
+        );
+        if !anew && self.busy(c.id) && !self.is_leaving(c.id) {
             return true;
         }
         if !self.is_armed(c) {
