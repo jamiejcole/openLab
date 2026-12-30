@@ -2145,3 +2145,74 @@ fn osc_reads_and_sets_the_crossfade() {
         (CueState::Idle, CueState::Idle)
     );
 }
+
+/// Panic and Stop in a playlist's crossfade leave no picture up and start nothing, and the playlist
+/// starts again from nothing seen; loaded into the crossfade, its first frame is where it would be.
+#[test]
+fn panic_stop_and_load_mid_crossfade_of_pictures() {
+    let show = || {
+        let children = vec![still(10, Some(4.0)), still(11, None), still(12, None)];
+        pictures(children, text_cue(2, Default::default()))
+    };
+    let panic = |s: &mut OfflineShow| {
+        s.transport(TransportAction::Panic { over: Some(1.0) });
+    };
+    let twice = |s: &mut OfflineShow| {
+        s.transport(TransportAction::PANIC);
+        s.transport(TransportAction::PANIC);
+    };
+    let stop = |s: &mut OfflineShow| {
+        s.transport(TransportAction::Stop {
+            cue: id(1),
+            fade_out: None,
+        });
+    };
+    let ways: [(&dyn Fn(&mut OfflineShow), u64); 3] = [(&panic, SEC), (&twice, 0), (&stop, 0)];
+    for (act, over) in ways {
+        let mut rig = show();
+        let at = go(&mut rig.s);
+        until(&mut rig.s, at + 3 * SEC + SEC / 2);
+        let now = rig.s.now();
+        act(&mut rig.s);
+        until(&mut rig.s, now + 8 * SEC);
+        let drawn = Drawn::all(&rig.sent());
+        assert_eq!(drawn.len(), 2, "nothing else starts");
+        for d in &drawn {
+            assert!(d.played.iter().all(|p| p.start <= now), "{:?}", d.played);
+            let end = d.played.last().unwrap().end;
+            assert!(end.abs_diff(now + over) < SEC / 10, "{end}, at {now}");
+        }
+        assert_eq!([1, 2, 10, 11].map(|n| state(&rig.s, n)), [CueState::Idle; 4]);
+
+        let again = start(&mut rig.s, 1);
+        until(&mut rig.s, again + SEC / 2);
+        let drawn = Drawn::all(&rig.sent());
+        let new = drawn.last().unwrap();
+        assert_eq!((drawn.len(), new.played[0].start), (3, again));
+        for t in [again, again + SEC / 4] {
+            assert!((new.left(t) - s_curve(t, again, SEC)).abs() < 1e-3, "{t}");
+        }
+    }
+
+    let mut rig = show();
+    rig.s.transport(TransportAction::Load {
+        cue: id(1),
+        at: 3.5,
+    });
+    rig.s.settle_media();
+    rig.s.run(4 * BLOCK);
+    let at = go(&mut rig.s);
+    until(&mut rig.s, at + SEC);
+    let sent = rig.sent();
+    none_plays_uncrossed(&sent);
+    let [a, b] = &Drawn::all(&sent)[..] else {
+        panic!("{sent:#?}")
+    };
+    // A has half a second left to fall in, and B comes at once.
+    assert_eq!((a.played[0].start, b.played[0].start), (at, at));
+    for t in [at, at + SEC / 4, at + SEC / 2 - 1] {
+        let falls = 1.0 - s_curve(t, at, SEC / 2);
+        assert!((a.left(t) - s_curve(t, at, SEC) * falls).abs() < 1e-3, "{t}");
+        assert!((b.left(t) - s_curve(t, at, SEC)).abs() < 1e-3, "{t}");
+    }
+}

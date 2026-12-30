@@ -293,6 +293,9 @@ final class PlaylistCrossfadeTests: XCTestCase {
 
         try choose(panel.outPopup, loc("fade.shape.s_curve"))
         await assertEventually { self.crossfade(self.house).fadeOut.shape.type == "s_curve" }
+        XCTAssertTrue(panel.pointTimeField.isHiddenOrHasHiddenAncestor, "no time box")
+        XCTAssertTrue(panel.pointLevelField.isHiddenOrHasHiddenAncestor, "no level box")
+        XCTAssertFalse(panel.graph.rise.isDotted)
         let window = try XCTUnwrap(wc.window)
         window.sendEvent(
             try XCTUnwrap(
@@ -300,9 +303,6 @@ final class PlaylistCrossfadeTests: XCTestCase {
                     with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                     windowNumber: window.windowNumber, context: nil, characters: "\u{7F}",
                     charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51)))
-        XCTAssertTrue(panel.pointTimeField.isHiddenOrHasHiddenAncestor, "no time box")
-        XCTAssertTrue(panel.pointLevelField.isHiddenOrHasHiddenAncestor, "no level box")
-        XCTAssertFalse(panel.graph.rise.isDotted)
 
         try choose(panel.outPopup, loc("fade.shape.custom"))
         await assertEventually {

@@ -260,7 +260,11 @@ final class PlaylistPanel: NSObject, NSTextFieldDelegate {
         for l in [outLabel, inLabel] { l.textColor = isOn ? .labelColor : .disabledControlTextColor }
         graph.isHidden =
             !isOn || graph.sides.contains { side in Set(shown.map { $0[keyPath: Self.path(side)] }).count > 1 }
-        for side in graph.sides { side.isEditable = !isLocked && !graph.isHidden }
+        for side in graph.sides {
+            side.isEditable = !isLocked && !graph.isHidden
+            // A shape without points draws none: a chosen one is let go, so Delete cannot take it.
+            if side.chosen != nil, !side.shape.kind.hasPoints { side.clearChosen() }
+        }
     }
 
     /// How long each side takes, beside its curve menu; without a time where the cues differ.
