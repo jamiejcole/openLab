@@ -475,7 +475,7 @@ final class ProtocolFixtureTests: XCTestCase {
     /// The snapshot's `shown_times` and the `shown_times` runtime change.
     func testShownTimesDecode() throws {
         func times(_ n: String, _ length: Double?, _ postWait: Double?) -> CueShownTimes {
-            CueShownTimes(cue: "00000000-0000-0000-0000-0000000000\(n)", length: length, postWait: postWait)
+            CueShownTimes(cue: ModelID("00000000-0000-0000-0000-0000000000\(n)"), length: length, postWait: postWait)
         }
         guard case .snapshot(let snap) = try ServerMessage.decode(try Fixtures.text("server", "snapshot")) else {
             return XCTFail("snapshot")
