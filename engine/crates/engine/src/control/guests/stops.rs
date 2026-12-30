@@ -71,6 +71,8 @@ pub(crate) fn before_stop(action: &TransportAction, stopped: &Stopped<'_>) -> Be
         TransportAction::Start { cue, .. }
         | TransportAction::Resume { cue }
         | TransportAction::Preview { cue, .. }
+        | TransportAction::PlaylistNext { cue }
+        | TransportAction::PlaylistPrevious { cue }
         // One that waits here starts its cue again.
         | TransportAction::TriggerReleased { cue }
             if stopped.touches(*cue) =>
@@ -115,6 +117,8 @@ pub(crate) fn may_start(action: &TransportAction) -> bool {
         TransportAction::Start { .. }
         | TransportAction::Resume { .. }
         | TransportAction::Preview { .. }
+        | TransportAction::PlaylistNext { .. }
+        | TransportAction::PlaylistPrevious { .. }
         | TransportAction::TriggerReleased { .. }
         | TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }
@@ -172,5 +176,11 @@ mod tests {
         assert_eq!(of(&start(true), up()), Before::Apart);
         assert_eq!(of(&start(true), stop()), Before::Meant);
         assert!(may_start(&list(one)) && may_start(&list_up()));
+        // Moving a playlist on starts a cue of it, so a stop sent after it calls it off.
+        let next = TransportAction::PlaylistNext { cue };
+        let back = TransportAction::PlaylistPrevious { cue };
+        assert!(may_start(&next) && may_start(&back));
+        assert_eq!(of(&next, stop()), Before::Meant);
+        assert_eq!(of(&back, stop()), Before::Meant);
     }
 }

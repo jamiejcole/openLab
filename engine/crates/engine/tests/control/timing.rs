@@ -10,6 +10,7 @@
 //! Control loop on the offline render driver: sample-exact starts, continues, fades, stops
 //! (NFR-20, NFR-21, NFR-22).
 
+use crate::common::udp;
 use crate::show::*;
 use crate::video_effects::{Rig, stage_id, text_cue};
 use openlab_audio::RAMP_TOLERANCE;
@@ -18,6 +19,7 @@ use openlab_core::protocol::{
     ClientMessage, Outcome, RuntimeChange, ServerMessage, TransportAction, WireCrossfade,
     WireCueState,
 };
+use openlab_core::protocol::{DocId, RequestId};
 use openlab_core::stage_link::ToStage;
 use openlab_core::{
     Command, ContinueMode, Cue, CueKind, CueProblem, CueProperty, CueState, FadeCurve, FadeLevels,
@@ -26,6 +28,9 @@ use openlab_core::{
 use openlab_engine::control::MAX_WAIT;
 use openlab_engine::control::MIN_STALL_WAIT;
 use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{Inbox, reply_channel};
+use openlab_engine::net::{Mirror, MirrorShow};
+use openlab_engine::osc::{Osc, OscInput, OverrideSwitch};
 
 #[test]
 fn go_starts_audio_exactly_one_block_after_now() {
@@ -1990,4 +1995,153 @@ fn a_picture_held_by_its_file_joins_the_rise() {
     let first = a.played[0].start;
     assert!(first >= at + SEC / 2, "{first}");
     assert!((a.left(first) - s_curve(first, at, SEC)).abs() < 1e-6);
+}
+
+/// `address` as a remote sends it: decoded and judged by the OSC side against its copy of the show,
+/// and what comes of it given to the engine. The values answered; `Err` for an error reply.
+fn say(
+    s: &mut OfflineShow,
+    address: &str,
+    args: &[rosc::OscType],
+) -> Result<Vec<serde_json::Value>, ()> {
+    let copy = Mirror::from_snapshot(s.control().snapshot());
+    let message = rosc::OscPacket::Message(rosc::OscMessage {
+        addr: address.to_owned(),
+        args: args.to_vec(),
+    });
+    let bytes = rosc::encoder::encode(&message).unwrap();
+    let out =
+        Osc::new().handle_datagram(udp(), std::time::Duration::ZERO, &bytes, &MirrorShow(&copy));
+    let replies: Vec<serde_json::Value> = (out.replies.iter())
+        .map(|reply| match reply.args.first() {
+            Some(rosc::OscType::String(body)) => serde_json::from_str(body).unwrap(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    if replies.iter().any(|r| r["status"] != "ok") {
+        assert!(out.inputs.is_empty(), "{address}: {out:?}");
+        return Err(());
+    }
+    for input in out.inputs {
+        match input {
+            OscInput::Here(here) => {
+                let (reply, mut told) = reply_channel();
+                s.control_mut().handle(Inbox::OscHere {
+                    doc: DocId(0),
+                    id: RequestId(77),
+                    here,
+                    input: OverrideSwitch::NetworkExternalInput,
+                    source: "a test".into(),
+                    answer: Default::default(),
+                    reply,
+                });
+                let done = told.try_recv().unwrap();
+                if !took(&done) {
+                    return Err(());
+                }
+            }
+            other => {
+                let id = s.request_id();
+                let replies = s.send(other.into_client_message(id).unwrap());
+                if !replies.iter().any(took) {
+                    return Err(());
+                }
+            }
+        }
+    }
+    Ok(replies
+        .iter()
+        .filter_map(|r| r.get("data").cloned())
+        .collect())
+}
+
+fn took(message: &ServerMessage) -> bool {
+    matches!(
+        message,
+        ServerMessage::Result {
+            outcome: Outcome::Ok(_),
+            ..
+        }
+    )
+}
+
+#[test]
+fn osc_reads_and_sets_the_crossfade() {
+    use rosc::OscType::{Float, Int};
+    use serde_json::json;
+    let mut s = abc(|p| {
+        crossfade_mut(p).on = false;
+    });
+    let ask = |s: &mut OfflineShow, address: &str| say(s, address, &[]).unwrap().remove(0);
+    let (on, time) = (
+        "/cue/1/playlist/doCrossfade",
+        "/cue/1/playlist/crossfade/duration",
+    );
+    assert_eq!(ask(&mut s, on), json!(false));
+    assert_eq!(ask(&mut s, time), json!(3.0));
+    say(&mut s, on, &[Int(1)]).unwrap();
+    assert_eq!(ask(&mut s, on), json!(true));
+    say(&mut s, "/cue/1/playlist/doCrossfade/toggle", &[]).unwrap();
+    assert!(!crossfade_of(&s).on);
+    // The names of before 5.0.4.
+    say(&mut s, "/cue/1/playlistCrossfade", &[Int(1)]).unwrap();
+    say(&mut s, "/cue/1/playlistCrossfadeDuration", &[Float(5.0)]).unwrap();
+    assert_eq!(
+        (crossfade_of(&s).on, crossfade_of(&s).duration),
+        (true, 5.0)
+    );
+    say(&mut s, time, &[Int(2)]).unwrap();
+    say(&mut s, "/cue/1/playlist/crossfade/duration/+/1.5", &[]).unwrap();
+    say(
+        &mut s,
+        "/cue/1/playlist/crossfade/duration/-",
+        &[Float(0.5)],
+    )
+    .unwrap();
+    assert_eq!(ask(&mut s, time), json!(3.0));
+    for (address, bad) in [(time, Float(-1.0)), (time, Float(f32::NAN)), (on, Int(7))] {
+        assert_eq!(say(&mut s, address, &[bad]), Err(()), "{address}");
+    }
+    assert_eq!(
+        (crossfade_of(&s).on, crossfade_of(&s).duration),
+        (true, 3.0)
+    );
+    // Not a playlist: nothing to read, set or move on.
+    for (address, args) in [
+        ("/cue/10/playlist/doCrossfade", vec![]),
+        ("/cue/10/playlist/crossfade/duration", vec![Int(1)]),
+        ("/cue/10/playlist/next", vec![]),
+    ] {
+        assert_eq!(say(&mut s, address, &args), Err(()), "{address}");
+    }
+
+    let out = "/cue/10/isCrossfadingOut";
+    let at = go(&mut s);
+    until(&mut s, at + SEC * 4);
+    assert_eq!(ask(&mut s, out), json!(false));
+    let next = s.now();
+    say(&mut s, "/cue/1/playlist/next", &[]).unwrap();
+    until(&mut s, next + SEC);
+    assert_eq!(ask(&mut s, out), json!(true));
+    assert_eq!(ask(&mut s, "/cue/11/isCrossfadingOut"), json!(false));
+    assert_eq!(state(&s, 12), CueState::Idle, "one message, one child");
+    until(&mut s, next + X + 2 * BLOCK);
+    assert_eq!(state(&s, 10), CueState::Idle);
+    let back = s.now();
+    say(&mut s, "/cue/1/playlist/previous", &[]).unwrap();
+    until(&mut s, back + SEC);
+    assert_eq!(ask(&mut s, "/cue/11/isCrossfadingOut"), json!(true));
+    assert_eq!(state(&s, 10), CueState::Running);
+    until(&mut s, back + X + 2 * BLOCK);
+    // B fell from its set level as A rose again from its start.
+    hears(&s, 1, back..back + X, |t| 0.5 * (1.0 - s_curve(t, back, X)));
+    hears(&s, 0, back..back + X, |t| 0.5 * s_curve(t, back, X));
+    // A playlist that does not play takes neither.
+    say(&mut s, "/cue/1/hardStop", &[]).unwrap();
+    say(&mut s, "/cue/1/playlist/next", &[]).unwrap();
+    s.run(SEC);
+    assert_eq!(
+        (state(&s, 1), state(&s, 11)),
+        (CueState::Idle, CueState::Idle)
+    );
 }

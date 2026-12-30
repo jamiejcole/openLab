@@ -398,6 +398,8 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Seek { cue, position } => Input::Seek { cue, position },
         TransportAction::Reset { cue } => Input::Reset { cue },
         TransportAction::RevertFade { cue } => Input::RevertFade { cue },
+        TransportAction::PlaylistNext { cue } => Input::PlaylistSkip { cue, back: false },
+        TransportAction::PlaylistPrevious { cue } => Input::PlaylistSkip { cue, back: true },
         TransportAction::TriggerReleased { cue } => Input::TriggerReleased { cue },
         // `transport_one` gives the room there is.
         TransportAction::StartList { list } => Input::StartList { list, room: 0 },

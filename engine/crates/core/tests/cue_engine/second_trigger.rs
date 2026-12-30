@@ -722,6 +722,35 @@ fn play_next_on_a_playlist_not_in_its_action_is_ignored() {
     );
 }
 
+/// The move asked for by itself (OSC's next and previous) needs no second trigger on the playlist,
+/// reaches one that only auditions, and leaves one that fades out in a panic alone.
+#[test]
+fn a_playlist_is_moved_on_and_back_without_a_second_trigger() {
+    let skip = |back| Input::PlaylistSkip { cue: id(1), back };
+    let children = vec![sound(11), sound(12)];
+    let mut rig = Rig::panicking(vec![grp(1, playlist(false), children)]);
+    rig.start(0, 1);
+    assert_eq!(playing(&rig.at(100, skip(false))), vec![id(12)]);
+    assert_eq!(playing(&rig.at(200, skip(true))), vec![id(11)]);
+    rig.at(300, Input::PanicCue { cue: id(1) });
+    assert_eq!(
+        rig.at(400, skip(false)),
+        vec![Action::Warning(EngineWarning::TriggerIgnored {
+            cue: id(1),
+            state: CueState::Stopping
+        })]
+    );
+    rig.at(500, Input::HardStop { cue: id(1) });
+    rig.at(600, Input::AuditionStart { cue: id(1) });
+    let out = rig.at(700, skip(false));
+    let auditions = out.iter().filter_map(|a| match a {
+        Action::Audition { action, .. } => Some((**action).clone()),
+        _ => None,
+    });
+    assert_eq!(playing(&auditions.collect::<Vec<_>>()), vec![id(12)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
 #[test]
 fn a_restarted_current_child_keeps_its_place_in_the_playlist() {
     let group = grp(

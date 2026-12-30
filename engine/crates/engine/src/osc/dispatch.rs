@@ -212,6 +212,7 @@ pub trait OscShow {
 pub enum Setting {
     Db(f64),
     On(bool),
+    Seconds(f64),
 }
 
 /// One open workspace as the dispatcher sees it: the engine's doc and its show. A call gets every
@@ -351,6 +352,11 @@ pub enum CueField {
     IsOverridden,
     IsTailingOut,
     IsNextInPlaylist,
+    /// It falls in its playlist's crossfade (p. 467). Read-only.
+    IsCrossfadingOut,
+    /// A playlist group's crossfade switch and its time in seconds (pp. 482-484).
+    PlaylistCrossfade,
+    PlaylistCrossfadeDuration,
     IsChildFlagged,
     HasFileTargets,
     HasCueTargets,
@@ -708,6 +714,9 @@ pub enum Verb {
     Resume,
     Load,
     Reset,
+    /// Moves a playing playlist group on to its next child, or back (p. 483).
+    PlaylistNext,
+    PlaylistPrevious,
     Preview,
     /// GO and preview on the audition outputs (PB-09).
     AuditionGo,
@@ -762,6 +771,8 @@ impl Verb {
             Self::Resume => "resume",
             Self::Load => "load",
             Self::Reset => "reset",
+            Self::PlaylistNext => "playlist/next",
+            Self::PlaylistPrevious => "playlist/previous",
             Self::Preview => "preview",
             Self::AuditionGo => "auditionGo",
             Self::AuditionPreview => "auditionPreview",
@@ -846,6 +857,9 @@ impl CueField {
             Self::IsOverridden => "isOverridden",
             Self::IsTailingOut => "isTailingOut",
             Self::IsNextInPlaylist => "isNextInPlaylist",
+            Self::IsCrossfadingOut => "isCrossfadingOut",
+            Self::PlaylistCrossfade => "playlist/doCrossfade",
+            Self::PlaylistCrossfadeDuration => "playlist/crossfade/duration",
             Self::IsChildFlagged => "isChildFlagged",
             Self::HasFileTargets => "hasFileTargets",
             Self::HasCueTargets => "hasCueTargets",
@@ -910,6 +924,7 @@ impl CueField {
                 | Self::PathSmooth
                 | Self::PreservePitch
                 | Self::InfiniteLoop
+                | Self::PlaylistCrossfade
         )
     }
 
@@ -931,6 +946,7 @@ impl CueField {
                 Self::PreWait
                     | Self::PostWait
                     | Self::Duration
+                    | Self::PlaylistCrossfadeDuration
                     | Self::StartTime
                     | Self::EndTime
                     | Self::PlayCount
@@ -1488,6 +1504,8 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Resume,
     Verb::Load,
     Verb::Reset,
+    Verb::PlaylistNext,
+    Verb::PlaylistPrevious,
     Verb::Preview,
     Verb::AuditionGo,
     Verb::AuditionPreview,
@@ -1551,6 +1569,9 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::IsOverridden),
     Verb::Field(CueField::IsTailingOut),
     Verb::Field(CueField::IsNextInPlaylist),
+    Verb::Field(CueField::IsCrossfadingOut),
+    Verb::Field(CueField::PlaylistCrossfade),
+    Verb::Field(CueField::PlaylistCrossfadeDuration),
     Verb::Field(CueField::IsChildFlagged),
     Verb::Field(CueField::HasFileTargets),
     Verb::Field(CueField::HasCueTargets),
@@ -1651,6 +1672,11 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
             .flatten()
     };
     match parts {
+        // The names of before QLab 5.0.4, which it still takes (p. 484).
+        ["playlistCrossfade"] => return Some(Verb::Field(CueField::PlaylistCrossfade)),
+        ["playlistCrossfadeDuration"] => {
+            return Some(Verb::Field(CueField::PlaylistCrossfadeDuration));
+        }
         ["level", input, output] => {
             let place = (digits(input)?, digits(output)?);
             return Some(Verb::Field(CueField::Level(Some(place))));
@@ -1660,8 +1686,8 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
         }
         ["playbackPosition"] => return Some(Verb::Field(CueField::Playhead)),
         ["playbackPositionID"] => return Some(Verb::Field(CueField::PlayheadId)),
-        [field, "toggle"] => {
-            return match verb_of(&[field])? {
+        [field @ .., "toggle"] => {
+            return match verb_of(field)? {
                 Verb::Field(field) if field.is_switch() => Some(Verb::Toggle(field)),
                 _ => None,
             };
@@ -2846,6 +2872,8 @@ fn cue_verb(
         | Verb::Preview
         | Verb::AuditionGo
         | Verb::AuditionPreview
+        | Verb::PlaylistNext
+        | Verb::PlaylistPrevious
             if has_args =>
         {
             bad(out);
@@ -2869,6 +2897,13 @@ fn cue_verb(
         Verb::Pause => transport(out, TransportAction::Pause { cue }),
         Verb::Resume => transport(out, TransportAction::Resume { cue }),
         Verb::Reset => transport(out, TransportAction::Reset { cue }),
+        Verb::PlaylistNext | Verb::PlaylistPrevious
+            if !show.writable(cue, CueField::PlaylistCrossfade) =>
+        {
+            bad(out);
+        }
+        Verb::PlaylistNext => transport(out, TransportAction::PlaylistNext { cue }),
+        Verb::PlaylistPrevious => transport(out, TransportAction::PlaylistPrevious { cue }),
         Verb::Preview => transport(
             out,
             TransportAction::Preview {
@@ -2925,7 +2960,12 @@ fn cue_verb(
                 }
                 return;
             }
-            if let CueField::Level(_) | CueField::SliderLevel(_) | CueField::InfiniteLoop = field {
+            if let CueField::Level(_)
+            | CueField::SliderLevel(_)
+            | CueField::InfiniteLoop
+            | CueField::PlaylistCrossfade
+            | CueField::PlaylistCrossfadeDuration = field
+            {
                 return match set_worked_out(show, cue, field, args) {
                     Some(input) => out.inputs.push(input),
                     None => bad(out),
@@ -3132,7 +3172,8 @@ fn set_worked_out(
 ) -> Option<OscInput> {
     let [arg] = args else { return None };
     let to = match field {
-        CueField::InfiniteLoop => Setting::On(flag_arg(arg)?),
+        CueField::InfiniteLoop | CueField::PlaylistCrossfade => Setting::On(flag_arg(arg)?),
+        CueField::PlaylistCrossfadeDuration => Setting::Seconds(time_arg(arg)?),
         _ => Setting::Db(level_arg(arg)?),
     };
     let property = show.worked_out(cue, field, to)?;
@@ -3370,6 +3411,8 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         | CueField::CueTargetId
         | CueField::FileTarget
         | CueField::InfiniteLoop
+        | CueField::PlaylistCrossfade
+        | CueField::PlaylistCrossfadeDuration
         | CueField::Level(_)
         | CueField::SliderLevel(_)
         // Not one argument: above.
@@ -3409,6 +3452,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         | CueField::IsOverridden
         | CueField::IsTailingOut
         | CueField::IsNextInPlaylist
+        | CueField::IsCrossfadingOut
         | CueField::IsChildFlagged
         | CueField::HasFileTargets
         | CueField::HasCueTargets

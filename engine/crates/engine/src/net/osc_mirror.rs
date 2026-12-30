@@ -209,6 +209,8 @@ pub struct Mirror {
     video: Option<bool>,
     /// Cues whose audio effects still sound after them.
     tailing: HashSet<CueId>,
+    /// The cues falling in their playlist's crossfade.
+    falling: HashSet<CueId>,
     /// The cue each playlist group plays next.
     playlist_next: HashMap<CueId, CueId>,
     live: Option<Followed>,
@@ -231,6 +233,10 @@ struct Location {
 impl Mirror {
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
         Self {
+            falling: (snapshot.cue_states.iter())
+                .filter(|entry| entry.crossfade.is_some())
+                .map(|entry| entry.cue)
+                .collect(),
             tailing: (snapshot.cue_states.iter())
                 .filter(|entry| entry.tailing)
                 .map(|entry| entry.cue)
@@ -493,8 +499,14 @@ impl Mirror {
                     cue,
                     state,
                     tailing,
+                    crossfade,
                     ..
                 } => {
+                    if crossfade.is_some() {
+                        self.falling.insert(*cue);
+                    } else {
+                        self.falling.remove(cue);
+                    }
                     if *tailing {
                         self.tailing.insert(*cue);
                     } else {
@@ -892,6 +904,7 @@ impl MirrorShow<'_> {
             )),
             CueField::IsOverridden => json!(self.0.is_overridden(cue)),
             CueField::IsTailingOut => json!(self.0.tailing.contains(&id)),
+            CueField::IsCrossfadingOut => json!(self.0.falling.contains(&id)),
             CueField::IsNextInPlaylist => {
                 json!(self.0.playlist_next.values().any(|next| *next == id))
             }
@@ -2111,13 +2124,24 @@ mod tests {
         assert!(is(&m, 1, CueField::IsTailingOut) && !is(&m, 1, CueField::IsActionRunning));
         m.runtime(4, &[state(1, WireCueState::Idle)]);
         assert!(!is(&m, 1, CueField::IsTailingOut));
+        let falls = RuntimeChange::CueState {
+            cue: cue_id(1),
+            state: WireCueState::Running,
+            reason: None,
+            tailing: false,
+            crossfade: Some(openlab_core::protocol::WireCrossfade::Out),
+        };
+        m.runtime(5, &[falls]);
+        assert!(is(&m, 1, CueField::IsCrossfadingOut));
+        m.runtime(6, &[state(1, WireCueState::Running)]);
+        assert!(!is(&m, 1, CueField::IsCrossfadingOut));
         let next = |cue| RuntimeChange::PlaylistNext {
             group: cue_id(9),
             cue,
         };
-        m.runtime(5, &[next(Some(cue_id(2)))]);
+        m.runtime(7, &[next(Some(cue_id(2)))]);
         assert!(is(&m, 2, CueField::IsNextInPlaylist) && !is(&m, 1, CueField::IsNextInPlaylist));
-        m.runtime(6, &[next(None)]);
+        m.runtime(8, &[next(None)]);
         assert!(!is(&m, 2, CueField::IsNextInPlaylist));
 
         m.workspace.cue_lists[0].cues[0].kind = CueKind::Midi {

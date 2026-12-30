@@ -413,6 +413,8 @@ fn transport_class(action: &TransportAction) -> GuestClass {
         | TransportAction::Resume { .. }
         | TransportAction::Load { .. }
         | TransportAction::Seek { .. }
+        | TransportAction::PlaylistNext { .. }
+        | TransportAction::PlaylistPrevious { .. }
         | TransportAction::RevertFade { .. }
         // A GO on the list, or a load of the cart.
         | TransportAction::StartList { .. }

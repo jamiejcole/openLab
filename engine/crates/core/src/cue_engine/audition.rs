@@ -465,6 +465,8 @@ impl CueEngine {
             // only auditions, in its audition. One at rest is loaded for the show. Its preview is
             // moved wherever it plays.
             Input::Seek { cue, .. } if self.shows_audition(cue) => (Input::Tick, input),
+            // A playlist that only auditions is moved on there.
+            Input::PlaylistSkip { cue, .. } if self.shows_audition(cue) => (Input::Tick, input),
             Input::Seek { cue, .. } if side.is_some_and(|a| a.own_preview(cue)) => {
                 (input.clone(), input)
             }
@@ -511,6 +513,7 @@ impl CueEngine {
             | Input::Resume { .. }
             | Input::Load { .. }
             | Input::Seek { .. }
+            | Input::PlaylistSkip { .. }
             | Input::Reset { .. }
             | Input::PanicCue { .. }
             | Input::PanicCueInBatch { .. }

@@ -210,6 +210,12 @@ pub enum Input {
     Reset {
         cue: CueId,
     },
+    /// Move a playing playlist group on to its next child, or back (`back`), as its second
+    /// trigger "play next" or "play previous" does.
+    PlaylistSkip {
+        cue: CueId,
+        back: bool,
+    },
     PlayheadNext {
         list: CueListId,
     },

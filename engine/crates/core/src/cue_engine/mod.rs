@@ -910,6 +910,11 @@ impl CueEngine {
                     self.start(cue, cx.now, self.new_route(), cx);
                 }
             }
+            Input::PlaylistSkip { cue, back } => {
+                if self.known(cue, cx) {
+                    self.skip_asked(cue, back, cx);
+                }
+            }
             Input::TriggerReleased { cue } => {
                 if self.known(cue, cx) {
                     self.trigger_released(cue, cx);

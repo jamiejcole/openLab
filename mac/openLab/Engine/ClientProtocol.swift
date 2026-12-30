@@ -53,6 +53,9 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// Revert Fade Action: the levels a Fade cue's last run changed go back, except those changed since.
     case revertFade(cue: ModelID)
     case triggerReleased(cue: ModelID)
+    /// Starts the next child of a playing playlist, or the one before, with its crossfade.
+    case playlistNext(cue: ModelID)
+    case playlistPrevious(cue: ModelID)
     /// Starts a cue list (a GO on it, the active list unchanged) or cart (its cues load) itself, as its
     /// own triggers do.
     case startList(list: ModelID)
@@ -103,7 +106,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .panic, .panicOver, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber,
             .playheadNext, .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop,
             .pause, .resume,
-            .load, .seek, .reset, .revertFade, .triggerReleased, .listTriggerReleased, .stopPreview, .stopAll,
+            .load, .seek, .reset, .revertFade, .triggerReleased, .playlistNext,
+            .playlistPrevious, .listTriggerReleased, .stopPreview, .stopAll,
             .hardStopAll, .panicCue:
             return false
         }
@@ -139,6 +143,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .reset(let c): return ("reset", [("cue", c)])
         case .revertFade(let c): return ("revert_fade", [("cue", c)])
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
+        case .playlistNext(let c): return ("playlist_next", [("cue", c)])
+        case .playlistPrevious(let c): return ("playlist_previous", [("cue", c)])
         case .startList(let l): return ("start_list", [("list", l)])
         case .listTriggerReleased(let l): return ("list_trigger_released", [("list", l)])
         case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
@@ -187,6 +193,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "reset": self = .reset(cue: try cue())
         case "revert_fade": self = .revertFade(cue: try cue())
         case "trigger_released": self = .triggerReleased(cue: try cue())
+        case "playlist_next": self = .playlistNext(cue: try cue())
+        case "playlist_previous": self = .playlistPrevious(cue: try cue())
         case "start_list": self = .startList(list: try list())
         case "list_trigger_released": self = .listTriggerReleased(list: try list())
         case "preview": self = .preview(cue: try cue(), audition: try audition())

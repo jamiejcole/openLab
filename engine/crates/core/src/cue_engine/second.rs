@@ -101,6 +101,19 @@ impl CueEngine {
         self.keep_playlist_place(cue, seq, cx);
     }
 
+    /// `Input::PlaylistSkip`. Not for a playlist that is broken or fading out in a panic, as a
+    /// second trigger is not; [`Self::playlist_skip`] judges the rest.
+    pub(super) fn skip_asked(&mut self, cue: CueId, back: bool, cx: &mut Ctx) {
+        if matches!(
+            self.slots.get(&cue),
+            Some(Slot::Active(run)) if run.is_broken() || run.panicked
+        ) {
+            let state = self.state(cue);
+            return cx.warn(EngineWarning::TriggerIgnored { cue, state });
+        }
+        self.playlist_skip(cue, back, cx.now, cx);
+    }
+
     /// `Input::TriggerReleased`: a second trigger if the cue asks for one on release and is
     /// active; ignored without a warning otherwise (also with the option `nothing`: a release
     /// never resumes a paused cue, and a cue fading out in a panic is not restarted by it). On a

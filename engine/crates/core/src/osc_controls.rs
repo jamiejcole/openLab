@@ -110,6 +110,7 @@ pub const OSC_DICTIONARY_DEEP_CUE_WORDS: &[&str] = &[
     "playheadID",
     "playbackPosition",
     "playbackPositionID",
+    "playlist",
 ];
 
 /// The words after `/cue/{number}/` of what has a value of the moment, which `/live` last reads and sets, but
@@ -126,6 +127,7 @@ pub const OSC_DICTIONARY_SWITCHES: &[&str] = &[
     "pathSmooth",
     "preservePitch",
     "infiniteLoop",
+    "playlist/doCrossfade",
 ];
 
 /// A workspace action a custom OSC address or a workspace MIDI control can run.
