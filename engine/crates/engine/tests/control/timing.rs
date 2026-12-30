@@ -2182,7 +2182,10 @@ fn panic_stop_and_load_mid_crossfade_of_pictures() {
             let end = d.played.last().unwrap().end;
             assert!(end.abs_diff(now + over) < SEC / 10, "{end}, at {now}");
         }
-        assert_eq!([1, 2, 10, 11].map(|n| state(&rig.s, n)), [CueState::Idle; 4]);
+        assert_eq!(
+            [1, 2, 10, 11].map(|n| state(&rig.s, n)),
+            [CueState::Idle; 4]
+        );
 
         let again = start(&mut rig.s, 1);
         until(&mut rig.s, again + SEC / 2);
@@ -2212,7 +2215,10 @@ fn panic_stop_and_load_mid_crossfade_of_pictures() {
     assert_eq!((a.played[0].start, b.played[0].start), (at, at));
     for t in [at, at + SEC / 4, at + SEC / 2 - 1] {
         let falls = 1.0 - s_curve(t, at, SEC / 2);
-        assert!((a.left(t) - s_curve(t, at, SEC) * falls).abs() < 1e-3, "{t}");
+        assert!(
+            (a.left(t) - s_curve(t, at, SEC) * falls).abs() < 1e-3,
+            "{t}"
+        );
         assert!((b.left(t) - s_curve(t, at, SEC)).abs() < 1e-3, "{t}");
     }
 }
