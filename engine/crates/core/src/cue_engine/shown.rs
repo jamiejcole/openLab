@@ -31,6 +31,9 @@ enum Length {
 #[derive(Clone, Debug)]
 struct Kept {
     length: Length,
+    /// A timeline whose length only a disarmed child reaches: while it runs, nothing of that
+    /// length passes.
+    stalled: bool,
     children: Vec<CueId>,
 }
 
@@ -135,6 +138,11 @@ impl CueEngine {
             Length::Known(length) => Some(length.saturating_sub(elapsed)).filter(|left| *left > 0),
             Length::Blank | Length::Unknown => None,
         })
+    }
+
+    /// Whether a running group's shown length is one that does not count ([`Kept::stalled`]).
+    pub(super) fn shown_stalled(&self, cue: CueId) -> bool {
+        self.shown.groups.get(&cue).is_some_and(|g| g.stalled)
     }
 
     /// The shown lengths as last handed out, in id order.
@@ -247,12 +255,20 @@ impl CueEngine {
             .collect();
         self.shown.worked_out = self.shown.worked_out.saturating_add(1);
         let mut post_waits = Vec::new();
+        let mut stalled = false;
         let length = match mode {
-            GroupMode::Timeline => Length::Known(
-                (children.iter().zip(&actions))
-                    .filter_map(|(c, action)| self.in_timeline(c, *action, cx))
-                    .fold(0, SampleTime::max),
-            ),
+            GroupMode::Timeline => {
+                let (mut all, mut armed) = (0, 0);
+                for (c, action) in children.iter().zip(&actions) {
+                    let span = self.in_timeline(c, *action, cx).unwrap_or(0);
+                    all = span.max(all);
+                    if self.is_armed(c) {
+                        armed = span.max(armed);
+                    }
+                }
+                stalled = armed < all;
+                Length::Known(all)
+            }
             GroupMode::Playlist { loop_, .. } => {
                 let overlap = self.crossfade_in(group).map(|s| s.frames);
                 let last = children.iter().rposition(|c| self.is_armed(c));
@@ -303,6 +319,7 @@ impl CueEngine {
             group.id,
             Kept {
                 length,
+                stalled,
                 children: ids.clone(),
             },
         );

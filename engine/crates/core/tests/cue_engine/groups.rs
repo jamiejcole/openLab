@@ -4540,3 +4540,22 @@ fn a_playlist_loaded_to_a_join_loads_past_a_broken_child() {
     let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
     assert!(loaded_and_started(&mut rig, 10.0, 11, 12).0);
 }
+
+#[test]
+fn a_timeline_that_only_a_disarmed_child_makes_long_has_no_time_left() {
+    let mut off = wait(11, 6.0);
+    off.armed = false;
+    let timeline = |kids| Rig::new(vec![grp(1, TIMELINE, kids)]);
+    let left = |rig: &mut Rig| {
+        rig.engine.take_shown_times(&rig.ws);
+        rig.go(0);
+        (rig.engine.timers(1000))
+            .find(|t| t.cue == id(1))
+            .map(|t| t.remaining)
+    };
+    let mut rig = timeline(vec![wait(10, 2.0), off.clone()]);
+    assert_eq!(left(&mut rig), Some(None));
+    // An armed one as long as the disarmed one: the length counts.
+    let mut rig = timeline(vec![wait(10, 6.0), off]);
+    assert_eq!(left(&mut rig), Some(Some(5000)));
+}

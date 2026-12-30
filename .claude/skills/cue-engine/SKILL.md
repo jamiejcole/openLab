@@ -34,7 +34,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
   - The same notes, in order and counted (`Slots::changes`, `work`), are what `repeats.rs` and `queue.rs` go by; they are of one call.
 - **Shown lengths** (`shown.rs`): a group's length in the cue list and a playlist child's time to the next one, for display only (rows Q2225, Q2226). Playback never reads them; keep them apart from `span_of` (they share only `Pass` and `step_of`).
   - The binary takes the changed values after `handle` (`take_shown_times`); a flag check when nothing a length goes by changed: an edit (from `sync_problems`), a cue's problems or arming, a file's length. Each group touched and around it is worked out once. Never work one out per progress report.
-  - A group's progress `remaining` is `shown_left` (in `timers` and for a loaded group), never the run's end: report only. A playlist child's post-wait count is the client's, from the child's item (`docs/protocol.md`).
+  - A group's progress `remaining` is `shown_left` (in `timers` and for a loaded group), never the run's end: report only. `timers` gives none for a timeline that only a disarmed child makes that long (`shown_stalled`). A playlist child's post-wait count is the client's, from the child's item (`docs/protocol.md`).
   - Kept values equal `shown_times_afresh` (property in `tests/cue_engine/incremental.rs`). Something new a length goes by must add its cue to `shown.dirty`.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 

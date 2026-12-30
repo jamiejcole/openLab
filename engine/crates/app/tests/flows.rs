@@ -17627,6 +17627,70 @@ fn what_counts_in_a_groups_length_and_an_unknown_or_endless_child() {
         &[(TIMELINE, "00:10.00")],
         "an endless loop",
     );
+    // On the empty timeline: an audio trimmed and repeated, a Fade, then a Mic and a still
+    // without duration, which a timeline ignores and a playlist cannot add up.
+    let add = |s: &mut Screen, index, cue| {
+        s.edit(Command::AddCue {
+            at: openlab_core::Position {
+                list,
+                parent: Some(gl(EMPTY)),
+                index,
+            },
+            cue,
+            auto_number: false,
+        });
+    };
+    reparent(&mut s, gl(B), Some(EMPTY), 0);
+    open_group(&mut s, EMPTY, Key::ArrowRight);
+    kind_field(&mut s, B, "start_time", serde_json::json!(2.0));
+    kind_field(&mut s, B, "last_slice_play_count", serde_json::json!(2));
+    reads(&mut s, Field::Duration, &[(EMPTY, "00:06.00")], "trimmed");
+    let new = |s: &Screen, n: u32, kind: &str| {
+        openlab_core::new_cue(gl(n), kind, s.store().workspace(), None).unwrap()
+    };
+    let mut fade = new(&s, 97, "fade");
+    if let CueKind::Fade { duration, .. } = &mut fade.kind {
+        *duration = 7.0;
+    }
+    add(&mut s, 1, fade);
+    reads(&mut s, Field::Duration, &[(EMPTY, "00:07.00")], "a fade");
+    s.edit(Command::AddInputPatch {
+        index: 0,
+        patch: openlab_core::InputPatch {
+            id: openlab_core::InputPatchId(uuid::Uuid::from_u128(0x1055)),
+            name: "Input".to_owned(),
+            device: openlab_core::InputDevice::System,
+        },
+    });
+    s.edit(Command::AddStage {
+        index: 0,
+        stage: openlab_core::Stage::new(
+            openlab_core::StageId(uuid::Uuid::from_u128(0x1055)),
+            "Stage",
+            640,
+            360,
+        ),
+    });
+    std::fs::write(s.dir.path().join("GroupLengths/media/x.png"), b"x").unwrap();
+    let mut still = new(&s, 99, "video");
+    if let CueKind::Video { media, .. } = &mut still.kind {
+        *media = Some(openlab_core::MediaRef::new("media/x.png"));
+    }
+    let mic = new(&s, 98, "mic");
+    add(&mut s, 2, mic);
+    add(&mut s, 3, still);
+    reads(&mut s, Field::Duration, &[(EMPTY, "00:07.00")], "ignored");
+    group_mode(&mut s, EMPTY, playlist_mode(false, false));
+    reads(&mut s, Field::Duration, &[(EMPTY, "00:00.00")], "unknown");
+    s.edit(Command::RemoveCue { id: gl(99) });
+    s.edit(Command::RemoveCue { id: gl(98) });
+    // The Fade has no target: a playlist plays none of it, and shows what it plays.
+    reads(
+        &mut s,
+        Field::Duration,
+        &[(EMPTY, "00:06.00")],
+        "known again",
+    );
 }
 
 #[test]
@@ -17818,6 +17882,67 @@ fn past_its_length_or_without_one() {
         [PLAYLIST, TIMELINE, THREE].map(|g| words(&s, g, Field::Duration)),
         ["00:15.00", "00:10.00", "00:00.00"]
     );
+}
+
+/// The times Active Cues draws, top row (the group's) first.
+fn active_times(s: &mut Screen) -> Vec<String> {
+    s.frame();
+    let mut times: Vec<_> = (s.drawn_words().into_iter())
+        .filter(|(text, at, _)| at.x > 1000.0 && text.contains("00:"))
+        .collect();
+    times.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    times.into_iter().map(|(text, ..)| text).collect()
+}
+
+#[test]
+fn active_cues_shows_a_groups_time_as_qlab_does() {
+    let mut s = lengths_show();
+    group_mode(&mut s, PLAYLIST, playlist_mode(true, false));
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(&strings::active_count_tab(0));
+    // Within its length a group counts it, gone and left.
+    start(&mut s, PLAYLIST);
+    s.advance(2.0);
+    run_to(&mut s, "counting", |s| {
+        read(s, PLAYLIST, Field::Duration) >= 1.9
+    });
+    let group = active_times(&mut s)[0].clone();
+    assert!(
+        group.starts_with("00:0") && group.contains("  -00:1"),
+        "{group}"
+    );
+    // Past it, it stands at zero with all of it ahead.
+    s.advance(15.0);
+    run_to(&mut s, "past the length", |s| {
+        bar_in(s, PLAYLIST, Field::Duration).is_none()
+    });
+    assert_eq!(active_times(&mut s)[0], "00:00.00  -00:15.00");
+    stop_all(&mut s);
+    run_to(&mut s, "stopped", |s| {
+        s.store().state(gl(PLAYLIST)).state != WireCueState::Running
+    });
+    // So does a timeline only a disarmed child makes that long, from the start.
+    prop(&mut s, gl(31), CueProperty::Armed { value: false });
+    start(&mut s, TIMELINE);
+    s.advance(1.0);
+    run_to(&mut s, "a child counts", |s| {
+        read(s, 32, Field::Duration) >= 0.9
+    });
+    assert_eq!(active_times(&mut s)[0], "00:00.00  -00:10.00");
+    stop_all(&mut s);
+    run_to(&mut s, "stopped", |s| {
+        s.store().state(gl(TIMELINE)).state != WireCueState::Running
+    });
+    // A start-first group has no length: its row has no times, only its child's has.
+    start(&mut s, START_FIRST);
+    s.advance(1.0);
+    run_to(&mut s, "its child counts", |s| {
+        !s.store().progress.is_empty()
+    });
+    let times = active_times(&mut s);
+    assert_eq!(times.len(), 1, "{times:?}");
 }
 
 #[test]

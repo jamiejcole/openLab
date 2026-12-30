@@ -916,6 +916,26 @@ final class GroupLengthFlowTests: XCTestCase {
         // A timeline counts one pass of an endless loop.
         try await set(Self.id(31), .kindFields(["last_slice_play_count": .int(0)]))
         await shows([timeline: "00:10.00"], "duration", "an endless loop")
+        // On the empty timeline: an audio trimmed and repeated, a Fade, then a Mic and a still
+        // without duration, which a timeline ignores and a playlist cannot add up.
+        try await send(.reparentCue(b, list: list, parent: empty, index: 0))
+        expandAll()
+        try await set(b, .kindFields(["start_time": .double(2), "last_slice_play_count": .int(2)]))
+        await shows([empty: "00:06.00"], "duration", "trimmed and repeated")
+        _ = try await add(.fade, 96, to: empty, at: 1, ["duration": .double(7)])
+        await shows([empty: "00:07.00"], "duration", "a fade")
+        try await send(.addInputPatch(InputPatchDevice.system.newPatchJSON(among: []).1, index: 0))
+        try await send(
+            .addStage(id: ModelID(UUID().uuidString.lowercased()), name: "Stage", width: 640, height: 360, index: 0))
+        try writeTestMedia(folder.appendingPathComponent("media/still.png"), seconds: 0)
+        let mic = try await add(.mic, 97, to: empty, at: 2)
+        let still = try await add(.video, 98, to: empty, at: 3, ["media": .string("media/still.png")])
+        await shows([empty: "00:07.00"], "duration", "ignored by a timeline")
+        try await set(empty, .groupMode(type: "playlist", loop: false, shuffle: false))
+        await shows([empty: "00:00.00"], "duration", "unknown")
+        // The Fade has no target: a playlist plays none of it, and shows what it plays.
+        try await send(.removeCue(mic), .removeCue(still))
+        await shows([empty: "00:06.00"], "duration", "known again")
     }
 
     /// Flow `the_length_follows_edits_undo_and_late_files`.
@@ -1037,6 +1057,48 @@ final class GroupLengthFlowTests: XCTestCase {
         XCTAssertEqual([text(playlist), text(timeline)], ["00:15.00", "00:10.00"])
         try await rig.advance(1)
         XCTAssertEqual([text(playlist), text(timeline), text(three)], ["00:15.00", "00:10.00", "00:00.00"])
+    }
+
+    /// The times each Active Cues row draws, by its cue.
+    private func activeTimes(_ id: ModelID) -> String? {
+        guard let row = wc.sidebar.activeCues.firstIndex(of: id) else { return nil }
+        let cell = wc.sidebar.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell
+        return cell?.times.stringValue
+    }
+
+    func testActiveCuesShowsAGroupsTimeAsQLabDoes() async throws {
+        try await set(playlist, .groupMode(type: "playlist", loop: true, shuffle: false))
+        wc.setVisible(.sidebar, true)
+        wc.sidebar.tabs.selectedSegment = 1
+        wc.sidebar.tabs.performClick(nil)
+        // Within its length a group counts it, gone and left.
+        await transport(.start(cue: playlist))
+        try await rig.advance(2)
+        await assertEventually("counting") {
+            self.activeTimes(self.playlist)?.contains("  -00:1") == true
+                && self.activeTimes(self.playlist)?.hasPrefix("00:00.00") == false
+        }
+        // Past it, it stands at zero with all of it ahead.
+        try await rig.advance(15)
+        await assertEventually("past the length") { self.bar(self.playlist) == nil }
+        await assertEventually { self.activeTimes(self.playlist) == "00:00.00  -00:15.00" }
+        await transport(.stopAll)
+        await assertEventually { !self.running(self.playlist) }
+        // So does a timeline that only a disarmed child makes that long, from the start.
+        try await set(Self.id(31), .armed(false))
+        await transport(.start(cue: timeline))
+        try await rig.advance(1)
+        await assertEventually("a child counts") { self.seconds(Self.id(32)) >= 0.9 }
+        await assertEventually { self.activeTimes(self.timeline) == "00:00.00  -00:10.00" }
+        XCTAssertEqual(text(timeline), "00:10.00")
+        XCTAssertNil(bar(timeline))
+        await transport(.stopAll)
+        await assertEventually { !self.running(self.timeline) }
+        // A start-first group has no length: its row has no times.
+        await transport(.start(cue: startFirst))
+        try await rig.advance(1)
+        await assertEventually("its child counts") { self.activeTimes(Self.id(11))?.contains("-") == true }
+        XCTAssertEqual(activeTimes(startFirst), "")
     }
 
     /// Flow `a_group_counts_down`.

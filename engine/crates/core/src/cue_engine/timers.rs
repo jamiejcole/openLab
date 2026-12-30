@@ -36,7 +36,7 @@ impl CueEngine {
     /// they keep their schedule. A cue left paused by a lost device shows the timer that was counting
     /// (an audio cue's action too: its voice is gone) frozen where the loss stopped it. Loaded and idle cues
     /// have none. A group's action has left what its shown length has ([`Self::shown_left`]), not
-    /// what its run has. Allocates nothing itself.
+    /// what its run has, and none where that length does not count. Allocates nothing itself.
     pub fn timers(&self, at: SampleTime) -> impl Iterator<Item = TimerProgress> + '_ {
         // One row per cue: an audition's while nothing of the cue plays in the show.
         let auditions = self.awake().into_iter().flat_map(|a| a.slots.iter());
@@ -64,7 +64,7 @@ impl CueEngine {
             };
             let action = action.map(|mut timer| {
                 if let Some(left) = self.shown_left(timer.cue, timer.elapsed) {
-                    timer.remaining = left;
+                    timer.remaining = left.filter(|_| !self.shown_stalled(timer.cue));
                 }
                 timer
             });
