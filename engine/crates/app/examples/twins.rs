@@ -1238,6 +1238,7 @@ impl<'a> Run<'a> {
                 "curve" => "Curve",
                 "audioFx" | "fadeAudioFx" => "Audio FX",
                 "mode" => "Mode",
+                "playlist" => "Playlist",
                 "loadTime" => "Load Time",
                 "newTarget" => "New Target",
                 "geometry" | "fadeGeometry" => strings::GEOMETRY,

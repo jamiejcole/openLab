@@ -249,6 +249,8 @@ pub fn row(title: &str, state: WireCueState, playhead: bool, held_back: bool) ->
 
 pub const HELD_BACK: &str =
     "Its output is switched off in Output Overrides: it runs and sends nothing.";
+/// Ends what a cue crossfading out is read out as.
+pub const ROW_CROSSFADING: &str = ", crossfading out";
 /// Ends what an auditioning cue's row is read out as.
 pub const ROW_AUDITIONING: &str = ", auditioning";
 pub const AUDITIONING: &str = "Auditioning";
@@ -883,6 +885,23 @@ pub const PATCH_NONE: &str = "(no patch)";
 pub const MODE_ABOUT: &str = "How starting this group starts the cues inside it.";
 pub const PLAYLIST_LOOP: &str = "Loop playlist";
 pub const PLAYLIST_SHUFFLE: &str = "Shuffle playlist";
+pub const CROSSFADE: &str = "Crossfade cues";
+pub const CROSSFADE_TIME: &str = "Crossfade time";
+pub const CROSSFADE_RESET: &str = "Reset Fades";
+pub const CROSSFADE_OUT: &str = "Outgoing cue";
+pub const CROSSFADE_IN: &str = "Incoming cue";
+pub const CROSSFADE_OUT_SHORT: &str = "Outgoing";
+pub const CROSSFADE_IN_SHORT: &str = "Incoming";
+pub const CROSSFADE_POINT: &str = "Point at";
+pub const CROSSFADE_POINT_TIME: &str = "Time of the chosen point";
+pub const CROSSFADE_LEVEL: &str = "level";
+pub const CROSSFADE_POINT_LEVEL: &str = "Level of the chosen point";
+pub const BAD_CROSSFADE_LEVEL: &str = "The level is a percentage from 0 to 100.";
+
+/// A side of a crossfade with how long it takes, beside its curve menu.
+pub fn crossfade_length(side: &str, seconds: f64) -> String {
+    format!("{side}, {seconds:.1} s")
+}
 
 pub fn group_mode(mode: GroupMode) -> (&'static str, &'static str) {
     match mode {
@@ -892,7 +911,7 @@ pub fn group_mode(mode: GroupMode) -> (&'static str, &'static str) {
         ),
         GroupMode::Playlist { .. } => (
             "Playlist",
-            "One child cue plays at a time, in order. Loop and shuffle decide what happens after the last one.",
+            "One child cue plays at a time, in order. Loop, shuffle and crossfade are on the Playlist tab.",
         ),
         GroupMode::StartFirstAndEnter => (
             "Start first and enter",
@@ -1466,7 +1485,7 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::FadeMode => "Absolute or relative",
         Prop::FadeStopTarget => "Stop target when done",
         Prop::BuiltInFades => "Fade in and out shape",
-        Prop::GroupMode => "Mode, loop and shuffle",
+        Prop::GroupMode => "Mode, loop, shuffle and crossfade",
         Prop::LoadTime => "Time to load to",
         Prop::DevampMode => "What it leaves",
         Prop::DevampStartNext => "Start next cue",
@@ -1600,6 +1619,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Io => "I/O",
         Tab::TimeLoops => "Timing & Loops",
         Tab::Mode => "Mode",
+        Tab::Playlist => "Playlist",
         Tab::LoadTime => "Load Time",
         Tab::NewTarget => "New Target",
         Tab::Levels | Tab::FadeLevels => "Levels",

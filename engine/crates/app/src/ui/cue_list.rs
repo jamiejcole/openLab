@@ -791,7 +791,8 @@ pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
 
 /// [`state_mark`] of a cue of the store: one whose own run is an audition has a mark of its own in the
 /// running mark's place, and a paused one's bars are blue, so neither reads as playing in the house.
-/// One that has ended while its effects still sound has its own.
+/// One that has ended while its effects still sound has its own, and so has one on its way out of its
+/// playlist's crossfade.
 pub fn cue_mark(store: &Store, cue: CueId, look: &Look) -> Option<(Icon, Color32)> {
     if store.is_ringing(cue) {
         return Some((Icon::Drawing("state-tailing"), look.caution));
@@ -800,6 +801,9 @@ pub fn cue_mark(store: &Store, cue: CueId, look: &Look) -> Option<(Icon, Color32
     match (state_mark(state, look)?, store.runs_as_audition(cue)) {
         ((Icon::Running, _), true) => Some((AUDITION, look.blue)),
         ((Icon::Paused, _), true) => Some((Icon::Paused, look.blue)),
+        _ if store.is_crossfading_out(cue) => {
+            Some((Icon::Drawing("state-crossfading"), look.caution))
+        }
         (mark, _) => Some(mark),
     }
 }

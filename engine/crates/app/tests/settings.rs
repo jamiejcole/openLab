@@ -2372,6 +2372,24 @@ fn a_groups_template_takes_its_mode_and_triggers_from_their_tabs() {
         }
     ));
 
+    // A playlist's template has the Playlist tab, and keeps its crossfade.
+    s.click(
+        strings::group_mode(openlab_core::GroupMode::Playlist {
+            loop_: false,
+            shuffle: false,
+        })
+        .0,
+    );
+    s.settle();
+    tab(&mut s, Tab::Playlist);
+    s.click(strings::CROSSFADE);
+    s.settle();
+    let made = template(&s).expect("the template");
+    assert!(matches!(made.kind, CueKind::Group { crossfade, .. } if crossfade.on));
+    tab(&mut s, Tab::Mode);
+    s.click(enter);
+    s.settle();
+
     tab(&mut s, Tab::Triggers);
     s.click(strings::FADE_OTHERS);
     s.settle();

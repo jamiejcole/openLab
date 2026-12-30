@@ -84,6 +84,7 @@ impl Run<'_> {
             _ if id.starts_with("fade-") => of_fade(id),
             // A Network cue's path has the Fade's controls.
             _ if id.starts_with("network-path-") => of_fade(&id.replacen("network", "fade", 1)),
+            _ if id.starts_with("playlist-crossfade") => of_crossfade(id),
             _ if id.starts_with("inspector-geometry-") => of_geometry(id),
             _ if id.starts_with("inspector-") => of_inspector(id),
             _ if id.starts_with("log-") => of_log(id),
@@ -730,6 +731,22 @@ fn of_patch_editor(id: &str) -> Option<Named> {
                 _ => None,
             };
         }
+    };
+    named(fixed.0, fixed.1)
+}
+
+fn of_crossfade(id: &str) -> Option<Named> {
+    let fixed = match id {
+        "playlist-crossfade" => (Role::CheckBox, strings::CROSSFADE),
+        "playlist-crossfade-time" => (Role::TextInput, strings::CROSSFADE_TIME),
+        "playlist-crossfade-reset" => (Role::Button, strings::CROSSFADE_RESET),
+        "playlist-crossfade-out" => (Role::ComboBox, strings::CROSSFADE_OUT),
+        "playlist-crossfade-in" => (Role::ComboBox, strings::CROSSFADE_IN),
+        // Each curve takes the whole graph.
+        "playlist-crossfade-graph" => (Role::Image, strings::CROSSFADE_OUT),
+        "playlist-crossfade-point-time" => (Role::TextInput, strings::CROSSFADE_POINT_TIME),
+        "playlist-crossfade-point-level" => (Role::TextInput, strings::CROSSFADE_POINT_LEVEL),
+        _ => return None,
     };
     named(fixed.0, fixed.1)
 }

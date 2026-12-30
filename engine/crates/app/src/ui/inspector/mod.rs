@@ -20,6 +20,7 @@ mod mic;
 mod midi;
 mod network;
 mod network_fade;
+mod playlist;
 mod scrub;
 mod text;
 mod time_loops;
@@ -33,7 +34,7 @@ use std::collections::HashMap;
 use eframe::egui::{
     self, Align, Frame, Id, Margin, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
-use openlab_core::{Command, Cue, CueId, CueKind, CueListId};
+use openlab_core::{Command, Cue, CueId, CueKind, CueListId, GroupMode};
 
 pub use text::well;
 
@@ -61,6 +62,7 @@ pub enum Tab {
     Text,
     FadeGeometry,
     Mode,
+    Playlist,
     LoadTime,
     NewTarget,
     Devamp,
@@ -89,6 +91,7 @@ impl Tab {
                 | Self::Text
                 | Self::Network
                 | Self::FadeGeometry
+                | Self::Playlist
                 | Self::AudioFx
                 | Self::VideoFx
         )
@@ -151,6 +154,17 @@ impl<'a> Chosen<'a> {
             .all(|c| read(c) == first)
             .then_some(first)
     }
+}
+
+/// A group in the playlist mode.
+pub fn is_playlist(cue: &Cue) -> bool {
+    matches!(
+        cue.kind,
+        CueKind::Group {
+            mode: GroupMode::Playlist { .. },
+            ..
+        }
+    )
 }
 
 /// The tabs the chosen cues have, in order.
@@ -219,7 +233,12 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
         CueKind::Text { .. } if !chosen.many() => {
             tabs.extend([Tab::Io, Tab::Geometry, Tab::Text, Tab::VideoFx])
         }
-        CueKind::Group { .. } => tabs.push(Tab::Mode),
+        CueKind::Group { .. } => {
+            tabs.push(Tab::Mode);
+            if chosen.iter().all(is_playlist) {
+                tabs.push(Tab::Playlist);
+            }
+        }
         CueKind::Load { .. } => tabs.push(Tab::LoadTime),
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
         CueKind::Devamp { .. } => tabs.push(Tab::Devamp),
@@ -352,6 +371,7 @@ pub fn template_tab(ui: &mut Ui, view: &mut View<'_>, tab: Tab, template: &Templ
             .show(ui, |ui| match tab {
                 Tab::Triggers => triggers::show(ui, view, chosen),
                 Tab::Mode => controls::mode(ui, view, chosen),
+                Tab::Playlist => playlist::show(ui, view, chosen),
                 _ => {}
             });
     }
@@ -1559,6 +1579,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
                 Tab::Curve => fade::show(ui, view, chosen),
                 Tab::TimeLoops => time_loops::show(ui, view, chosen),
                 Tab::Geometry => geometry::show(ui, view, chosen),
+                Tab::Playlist => playlist::show(ui, view, chosen),
                 Tab::Text => text::show(ui, view, chosen),
                 Tab::Network => network::show(ui, view, chosen),
                 Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
@@ -1624,6 +1645,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
                 | Tab::Text
                 | Tab::Network
                 | Tab::FadeGeometry
+                | Tab::Playlist
                 | Tab::AudioFx
                 | Tab::VideoFx => {}
             }

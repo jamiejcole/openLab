@@ -14,7 +14,7 @@ use super::{Chosen, Entry, entry, fade_path, levels};
 use crate::cues;
 use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
-use crate::ui::curve::{Graph, Phase};
+use crate::ui::curve::{Change, Graph, Phase};
 use crate::ui::window::View;
 
 /// The column's rows: under its top, their height, the room between, and the fields' width.
@@ -90,9 +90,10 @@ fn graph(
         readout: words
             .as_ref()
             .map(|words| words as &dyn Fn(f64, f64) -> String),
+        side: None,
     };
     view.win.inspector.take_keys(graph.id);
-    if let Some((points, phase)) = graph.show(ui, board) {
+    if let Some((Change::Points(points), phase)) = graph.show(ui, board) {
         edited(view, chosen, &points, phase);
     }
 }

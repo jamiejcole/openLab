@@ -695,61 +695,89 @@ pub fn checkbox(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
 pub fn check(ui: &mut Ui, tick: Tick, text: &str, size: Size) -> Response {
     let response = mark_and_title(ui, text, size, Role::CheckBox, tick != Tick::Off);
     if ui.is_rect_visible(response.rect) {
-        let look = Look::from(ui);
-        let state = State::of(ui, &response);
         let side = size.mark();
         let r = Rect::from_min_size(
             pos2(response.rect.left(), response.rect.center().y - side / 2.0),
             vec2(side, side),
         );
-        let painter = &crisp(ui);
-        let radius = side * 0.3;
-        let lit = tick != Tick::Off && state != State::Disabled;
-        let fill = if lit {
-            if state == State::Pressed {
-                look.accent.gamma_multiply(0.8)
-            } else {
-                look.accent
-            }
+        draw_check(ui, r, tick, &response);
+    }
+    response
+}
+
+/// The box of a check box in `r`.
+fn draw_check(ui: &Ui, r: Rect, tick: Tick, response: &Response) {
+    let look = Look::from(ui);
+    let state = State::of(ui, response);
+    let side = r.width();
+    let painter = &crisp(ui);
+    let radius = side * 0.3;
+    let lit = tick != Tick::Off && state != State::Disabled;
+    let fill = if lit {
+        if state == State::Pressed {
+            look.accent.gamma_multiply(0.8)
         } else {
-            tone(
-                &look,
-                match state {
-                    State::Pressed => 0.17,
-                    State::Disabled => 0.05,
-                    _ => 0.098,
-                },
-            )
-        };
-        painter.rect_filled(r, rounded(radius), fill);
-        let mark = if lit {
-            Color32::WHITE
-        } else {
-            ink(&look, state != State::Disabled)
-        };
-        let stroke = Stroke::new(side / 8.0, mark);
-        match tick {
-            Tick::On => {
-                let p = |x: f32, y: f32| pos2(r.left() + x * side, r.top() + y * side);
-                painter.add(Shape::line(
-                    vec![p(0.27, 0.52), p(0.43, 0.7), p(0.73, 0.3)],
-                    stroke,
-                ));
-            }
-            Tick::Mixed => {
-                painter.line_segment(
-                    [
-                        pos2(r.left() + side * 0.28, r.center().y),
-                        pos2(r.right() - side * 0.28, r.center().y),
-                    ],
-                    stroke,
-                );
-            }
-            Tick::Off => {}
+            look.accent
         }
-        if ringed(ui, &response) {
-            focus_ring(painter, r, radius, &look);
+    } else {
+        tone(
+            &look,
+            match state {
+                State::Pressed => 0.17,
+                State::Disabled => 0.05,
+                _ => 0.098,
+            },
+        )
+    };
+    painter.rect_filled(r, rounded(radius), fill);
+    let mark = if lit {
+        Color32::WHITE
+    } else {
+        ink(&look, state != State::Disabled)
+    };
+    let stroke = Stroke::new(side / 8.0, mark);
+    match tick {
+        Tick::On => {
+            let p = |x: f32, y: f32| pos2(r.left() + x * side, r.top() + y * side);
+            painter.add(Shape::line(
+                vec![p(0.27, 0.52), p(0.43, 0.7), p(0.73, 0.3)],
+                stroke,
+            ));
         }
+        Tick::Mixed => {
+            painter.line_segment(
+                [
+                    pos2(r.left() + side * 0.28, r.center().y),
+                    pos2(r.right() - side * 0.28, r.center().y),
+                ],
+                stroke,
+            );
+        }
+        Tick::Off => {}
+    }
+    if ringed(ui, response) {
+        focus_ring(painter, r, radius, &look);
+    }
+}
+
+/// A check box whose box follows its title, as AppKit's with its picture at the right; a click
+/// is the caller's to act on.
+pub fn check_trailing(ui: &mut Ui, tick: Tick, text: &str, size: Size) -> Response {
+    let side = size.mark();
+    let title = text_width(ui, text, size).ceil();
+    let room = vec2(title + size.mark_gap() + side, side.max(size.line()));
+    let (rect, response) = ui.allocate_exact_size(room, Sense::click());
+    let enabled = ui.is_enabled();
+    let on = tick != Tick::Off;
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, text));
+    if ui.is_rect_visible(rect) {
+        let look = Look::from(ui);
+        let at = pos2(rect.left(), rect.center().y);
+        let ink = ink(&look, enabled);
+        crisp(ui).text(at, Align2::LEFT_CENTER, text, font(size), ink);
+        let top = pos2(rect.right() - side, rect.center().y - side / 2.0);
+        let mark = Rect::from_min_size(top, vec2(side, side));
+        draw_check(ui, mark, tick, &response);
     }
     response
 }

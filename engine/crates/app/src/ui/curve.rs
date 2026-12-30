@@ -2,7 +2,8 @@
 
 //! A graph of a fade's shape over its duration: a grid with the time along the top and the curve
 //! in yellow. A hand-drawn shape shows its points: a press takes one or adds one there, a drag
-//! moves it, Delete removes the one taken last.
+//! moves it, Delete removes the one taken last. With a [`Side`] the graph is one curve of a
+//! playlist's crossfade: it takes a part of the time, and its ends can be dragged in it.
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Id, Key, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, WidgetInfo,
@@ -17,6 +18,44 @@ const GRAB: f32 = 6.0;
 pub const YELLOW: Color32 = Color32::from_rgb(240, 220, 40);
 /// A custom shape's guide line through its points.
 pub const GUIDE: Color32 = Color32::from_rgb(110, 110, 220);
+/// The room round a crossfade's graph, for the handles at its corners.
+pub const MARGIN: f32 = 6.0;
+
+/// What one curve of a playlist's crossfade adds to a graph. The press is shared by the two curves,
+/// so the one that draws both says which of them it goes to ([`reach`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Side {
+    /// The part of the graph's time the curve takes, its level held before and after.
+    pub span: (f64, f64),
+    pub colour: Color32,
+    /// Draws the grid and the times under its curve.
+    pub ground: bool,
+    /// Dotted while something of the other curve is chosen.
+    pub dotted: bool,
+    /// The press of this frame is this curve's.
+    pub press: bool,
+}
+
+/// What of a graph is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Point(usize),
+    /// The start or the end of a crossfade's curve.
+    End(End),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Start,
+    Finish,
+}
+
+/// What an edit of a graph changes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Points(Vec<CurvePoint>),
+    Span(f64, f64),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -118,6 +157,123 @@ fn place(at: Option<f64>, points: &[CurvePoint]) -> Option<usize> {
 struct Held {
     points: Vec<CurvePoint>,
     dragging: Option<usize>,
+    /// The end a drag moves, and where the curve then is.
+    end: Option<End>,
+    span: (f64, f64),
+}
+
+/// The curve's `span` with `end` moved to `t`, a gap kept between its ends.
+pub fn moved_end(span: (f64, f64), end: End, t: f64) -> (f64, f64) {
+    let (from, to) = span;
+    match end {
+        End::Start => (t.min(to - GAP).max(0.0), to),
+        End::Finish => (from, t.max(from + GAP).min(1.0)),
+    }
+}
+
+/// Where the point `p` of a curve that takes `span` is drawn in `plot`.
+fn location(plot: Rect, span: (f64, f64), p: CurvePoint) -> Pos2 {
+    let t = span.0 + (span.1 - span.0) * p.t;
+    pos2(
+        plot.left() + t as f32 * plot.width(),
+        plot.bottom() - p.v as f32 * plot.height(),
+    )
+}
+
+/// The point of a curve that takes `span` under `pos`.
+fn point_at(plot: Rect, span: (f64, f64), pos: Pos2) -> CurvePoint {
+    let across = f64::from((pos.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+    CurvePoint {
+        t: ((across - span.0) / (span.1 - span.0).max(GAP)).clamp(0.0, 1.0),
+        v: f64::from((plot.bottom() - pos.y) / plot.height().max(1.0)).clamp(0.0, 1.0),
+    }
+}
+
+/// Where the ends of a curve are: the start first.
+fn ends(plot: Rect, span: (f64, f64), rising: bool) -> [(End, Pos2); 2] {
+    let (first, last) = if rising { (0.0, 1.0) } else { (1.0, 0.0) };
+    let at = |t, v| location(plot, span, CurvePoint { t, v });
+    [(End::Start, at(0.0, first)), (End::Finish, at(1.0, last))]
+}
+
+/// The end of a curve a press at `pos` takes: near it, no point of the curve nearer.
+fn end_at(
+    plot: Rect,
+    span: (f64, f64),
+    rising: bool,
+    shape: &CurveShape,
+    pos: Pos2,
+) -> Option<End> {
+    let [a, b] = ends(plot, span, rising).map(|(end, at)| (end, at.distance(pos)));
+    let (end, far) = if a.1 <= b.1 { a } else { b };
+    let points = if has_points(shape.kind) {
+        &shape.points[..]
+    } else {
+        &[]
+    };
+    let nearer = points
+        .iter()
+        .any(|p| location(plot, span, *p).distance(pos) < far);
+    (far <= GRAB && !nearer).then_some(end)
+}
+
+/// How far a press at `pos` is from what it would take of one curve of a crossfade, an end or a
+/// point before the curve itself (where a point would go); `None` when it is near none of them.
+pub fn reach(
+    plot: Rect,
+    span: (f64, f64),
+    rising: bool,
+    shape: &CurveShape,
+    pos: Pos2,
+) -> Option<f32> {
+    let marks = ends(plot, span, rising).map(|(_, at)| at);
+    let points = if has_points(shape.kind) {
+        &shape.points[..]
+    } else {
+        &[]
+    };
+    let near = marks
+        .into_iter()
+        .chain(points.iter().map(|p| location(plot, span, *p)))
+        .map(|at| at.distance(pos))
+        .fold(f32::INFINITY, f32::min);
+    if near <= GRAB {
+        return Some(near);
+    }
+    if !has_points(shape.kind) {
+        return None;
+    }
+    let eval = eval(shape, rising);
+    let line = (-6..=6)
+        .map(|dx| {
+            let t = point_at(plot, span, pos2(pos.x + dx as f32, pos.y)).t;
+            let v = eval.drawn(rising, t);
+            location(plot, span, CurvePoint { t, v }).distance(pos)
+        })
+        .fold(f32::INFINITY, f32::min);
+    (line <= GRAB).then_some(GRAB + line)
+}
+
+/// What the graph `id` has chosen.
+pub fn chosen(ctx: &egui::Context, id: Id, points: &[CurvePoint]) -> Option<Choice> {
+    ctx.data(|d| {
+        d.get_temp::<End>(id.with("chosen end"))
+            .map(Choice::End)
+            .or_else(|| place(d.get_temp(id.with("chosen")), points).map(Choice::Point))
+    })
+}
+
+/// Chooses the point at time `t` of the graph `id`, which a typed time or level has moved.
+pub fn choose_at(ctx: &egui::Context, id: Id, t: f64) {
+    ctx.data_mut(|d| d.insert_temp(id.with("chosen"), t));
+}
+
+/// Lets go of what the graph `id` has chosen.
+pub fn forget(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| {
+        d.remove::<f64>(id.with("chosen"));
+        d.remove::<End>(id.with("chosen end"));
+    });
 }
 
 pub struct Graph<'a> {
@@ -131,6 +287,8 @@ pub struct Graph<'a> {
     /// Words for the height `v` at `t`. Given, they stand at the graph's foot while a point is
     /// chosen, with a dot on the curve above it, in place of a drag's own readout.
     pub readout: Option<&'a dyn Fn(f64, f64) -> String>,
+    /// One curve of a playlist's crossfade; `None` for a graph of its own.
+    pub side: Option<Side>,
 }
 
 fn home() -> egui::Id {
@@ -192,15 +350,22 @@ pub fn holds_keys(ui: &Ui, id: egui::Id, chosen: bool, escape: bool) {
 }
 
 impl Graph<'_> {
-    /// Draws it in `rect`; the points as an edit makes them, and how far the edit has got.
-    pub fn show(&self, ui: &mut Ui, rect: Rect) -> Option<(Vec<CurvePoint>, Phase)> {
-        let response = ui.interact(rect, self.id, Sense::click_and_drag());
+    /// Draws it in `rect`; what an edit makes of the points or of where the curve is, and how far
+    /// the edit has got.
+    pub fn show(&self, ui: &mut Ui, rect: Rect) -> Option<(Change, Phase)> {
+        let (area, sense) = match self.side {
+            // The two curves share their presses: neither takes the pointer by itself.
+            Some(_) => (rect.expand(MARGIN), Sense::focusable_noninteractive()),
+            None => (rect, Sense::click_and_drag()),
+        };
+        let response = ui.interact(area, self.id, sense);
         response.widget_info(|| WidgetInfo::labeled(Role::Image, self.editable, self.name));
-        let editable = self.editable && has_points(self.shape.kind);
+        let points_editable = self.editable && has_points(self.shape.kind);
         let held_id = self.id.with("held");
         // The chosen point by its time, so that an undo or another's edit never leaves Delete
         // on whichever point now has its old place in the list.
         let chosen_id = self.id.with("chosen");
+        let end_id = self.id.with("chosen end");
         // Not drawn in the last pass (another cue, another tab), or locked: the drag is over and
         // nothing is chosen. Its release may never come.
         let pass = ui.ctx().cumulative_pass_nr();
@@ -208,13 +373,19 @@ impl Graph<'_> {
         let last: Option<u64> = ui.data(|d| d.get_temp(drawn_id));
         ui.data_mut(|d| {
             d.insert_temp(drawn_id, pass);
-            if last.is_none_or(|last| last + 1 < pass) || !editable {
+            if last.is_none_or(|last| last + 1 < pass) || !self.editable {
                 d.remove::<Held>(held_id);
+                d.remove::<f64>(chosen_id);
+                d.remove::<End>(end_id);
+            } else if !points_editable {
                 d.remove::<f64>(chosen_id);
             }
         });
-        if ui.data(|d| d.get_temp::<f64>(chosen_id)).is_some() && !keeps_keys(ui, self.id) {
-            ui.data_mut(|d| d.remove::<f64>(chosen_id));
+        if ui
+            .data(|d| d.get_temp::<f64>(chosen_id).is_some() || d.get_temp::<End>(end_id).is_some())
+            && !keeps_keys(ui, self.id)
+        {
+            forget(ui.ctx(), self.id);
         }
         if !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             ui.data_mut(|d| d.remove::<Held>(held_id));
@@ -223,63 +394,103 @@ impl Graph<'_> {
         let shown = held
             .as_ref()
             .map_or(self.shape.points.as_slice(), |h| &h.points);
-        let at = |p: &CurvePoint| {
-            pos2(
-                rect.left() + p.t as f32 * rect.width(),
-                rect.bottom() - p.v as f32 * rect.height(),
-            )
-        };
-        let from = |pos: Pos2| CurvePoint {
-            t: f64::from((pos.x - rect.left()) / rect.width().max(1.0)),
-            v: f64::from((rect.bottom() - pos.y) / rect.height().max(1.0)),
-        };
+        let stored_span = self.side.map_or((0.0, 1.0), |s| s.span);
+        let span = held.as_ref().map_or(stored_span, |h| h.span);
         let mut edit = None;
-        if editable {
+        if self.editable {
             // On the graph itself: not on a menu's item that lies over it.
-            let pressed =
-                response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+            let pressed = match self.side {
+                Some(side) => side.press,
+                None => {
+                    response.is_pointer_button_down_on()
+                        && ui.input(|i| i.pointer.primary_pressed())
+                }
+            };
             let pointer = ui.input(|i| i.pointer.interact_pos());
-            if pressed && let Some(pos) = pointer.filter(|p| rect.contains(*p)) {
+            if pressed && let Some(pos) = pointer.filter(|p| area.contains(*p)) {
                 response.request_focus();
-                let near = shown.iter().position(|p| at(p).distance(pos) <= GRAB);
-                let taken = match near {
-                    Some(i) => Some((shown.to_vec(), i)),
-                    None => adding(from(pos), shown),
-                };
-                if let Some((points, i)) = taken {
-                    let at = points.get(i).map(|p| p.t);
+                let end = self
+                    .side
+                    .and_then(|_| end_at(rect, span, self.rising, self.shape, pos));
+                if let Some(end) = end {
                     ui.data_mut(|d| {
-                        if let Some(at) = at {
-                            d.insert_temp(chosen_id, at);
-                        }
+                        d.remove::<f64>(chosen_id);
+                        d.insert_temp(end_id, end);
+                        let points = shown.to_vec();
                         d.insert_temp(
                             held_id,
                             Held {
-                                points: points.clone(),
-                                dragging: Some(i),
+                                points,
+                                dragging: None,
+                                end: Some(end),
+                                span,
                             },
                         );
                     });
-                    edit = Some((points, Phase::Began));
+                    edit = Some((Change::Span(span.0, span.1), Phase::Began));
+                } else if points_editable {
+                    let near = shown
+                        .iter()
+                        .position(|p| location(rect, span, *p).distance(pos) <= GRAB);
+                    let taken = match near {
+                        Some(i) => Some((shown.to_vec(), i)),
+                        None => adding(point_at(rect, span, pos), shown),
+                    };
+                    if let Some((points, i)) = taken {
+                        let at = points.get(i).map(|p| p.t);
+                        ui.data_mut(|d| {
+                            d.remove::<End>(end_id);
+                            if let Some(at) = at {
+                                d.insert_temp(chosen_id, at);
+                            }
+                            d.insert_temp(
+                                held_id,
+                                Held {
+                                    points: points.clone(),
+                                    dragging: Some(i),
+                                    end: None,
+                                    span,
+                                },
+                            );
+                        });
+                        edit = Some((Change::Points(points), Phase::Began));
+                    }
                 }
-            } else if let Some(mut held) = held.clone()
-                && let Some(i) = held.dragging
-            {
-                if ui.input(|i| i.pointer.primary_released()) {
+            } else if let Some(mut held) = held.clone() {
+                let released = ui.input(|i| i.pointer.primary_released());
+                if released {
                     ui.data_mut(|d| d.remove::<Held>(held_id));
-                    edit = Some((held.points, Phase::Ended));
-                } else if let Some(pos) = pointer
-                    && let Some(points) = moving(i, from(pos), &held.points)
-                {
-                    held.points.clone_from(&points);
-                    let at = points.get(i).map(|p| p.t);
-                    ui.data_mut(|d| {
-                        if let Some(at) = at {
-                            d.insert_temp(chosen_id, at);
+                }
+                if let Some(end) = held.end {
+                    if released {
+                        edit = Some((Change::Span(held.span.0, held.span.1), Phase::Ended));
+                    } else if let Some(pos) = pointer {
+                        let across = f64::from((pos.x - rect.left()) / rect.width().max(1.0))
+                            .clamp(0.0, 1.0);
+                        let new = moved_end(held.span, end, across);
+                        if new != held.span {
+                            held.span = new;
+                            ui.data_mut(|d| d.insert_temp(held_id, held));
+                            edit = Some((Change::Span(new.0, new.1), Phase::Moved));
                         }
-                        d.insert_temp(held_id, held);
-                    });
-                    edit = Some((points, Phase::Moved));
+                    }
+                } else if let Some(i) = held.dragging {
+                    if released {
+                        edit = Some((Change::Points(held.points), Phase::Ended));
+                    } else if let Some(pos) = pointer
+                        && let Some(points) =
+                            moving(i, point_at(rect, held.span, pos), &held.points)
+                    {
+                        held.points.clone_from(&points);
+                        let at = points.get(i).map(|p| p.t);
+                        ui.data_mut(|d| {
+                            if let Some(at) = at {
+                                d.insert_temp(chosen_id, at);
+                            }
+                            d.insert_temp(held_id, held);
+                        });
+                        edit = Some((Change::Points(points), Phase::Moved));
+                    }
                 }
             }
             if response.has_focus()
@@ -293,32 +504,44 @@ impl Graph<'_> {
                 let mut points = self.shape.points.clone();
                 points.remove(i);
                 ui.data_mut(|d| d.remove::<f64>(chosen_id));
-                edit = Some((points, Phase::Once));
+                edit = Some((Change::Points(points), Phase::Once));
             }
         }
-        let points = edit.as_ref().map_or(shown, |(p, _)| p.as_slice());
+        let points = match &edit {
+            Some((Change::Points(points), _)) => points.as_slice(),
+            _ => shown,
+        };
+        let span = match &edit {
+            Some((Change::Span(from, to), _)) => (*from, *to),
+            _ => span,
+        };
         let shape = CurveShape {
             points: points.to_vec(),
             ..self.shape.clone()
         };
-        let chosen = place(ui.data(|d| d.get_temp(chosen_id)), &shape.points).filter(|_| editable);
-        holds_keys(ui, self.id, chosen.is_some(), false);
+        let choice = chosen(ui.ctx(), self.id, &shape.points).filter(|c| match c {
+            Choice::Point(_) => points_editable,
+            Choice::End(_) => self.editable,
+        });
+        holds_keys(ui, self.id, choice.is_some(), false);
         let dragging = ui
             .data(|d| d.get_temp::<Held>(held_id))
             .and_then(|h| h.dragging);
-        self.paint(ui, rect, &shape, chosen, dragging);
+        match self.side {
+            Some(side) => self.paint_side(ui, rect, &shape, span, choice, side),
+            None => {
+                let point = match choice {
+                    Some(Choice::Point(i)) => Some(i),
+                    _ => None,
+                };
+                self.paint(ui, rect, &shape, point, dragging);
+            }
+        }
         edit
     }
 
-    fn paint(
-        &self,
-        ui: &Ui,
-        rect: Rect,
-        shape: &CurveShape,
-        chosen: Option<usize>,
-        dragging: Option<usize>,
-    ) {
-        let painter = ui.painter_at(rect);
+    /// The dark ground with its grid and the times along the top.
+    fn ground(&self, painter: &egui::Painter, rect: Rect) {
         let (ground, lines, labels) = if self.dark {
             (
                 Color32::from_gray(30),
@@ -357,6 +580,94 @@ impl Graph<'_> {
                 );
             }
         }
+    }
+
+    /// One curve of a crossfade: its level held on either side of it, the area under it lightly
+    /// in its colour, a ring at each end and its points. Drawn whole in Show Mode too.
+    fn paint_side(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        shape: &CurveShape,
+        span: (f64, f64),
+        choice: Option<Choice>,
+        side: Side,
+    ) {
+        let mut painter = ui.painter_at(rect.expand(MARGIN));
+        painter.set_opacity(1.0);
+        if side.ground {
+            self.ground(&painter, rect);
+        }
+        let at = |t: f64, v: f64| location(rect, span, CurvePoint { t, v });
+        let [(_, first), (_, last)] = ends(rect, span, self.rising);
+        if shape.kind == CurveType::Custom && !shape.points.is_empty() {
+            let knots: Vec<Pos2> = std::iter::once(first)
+                .chain(shape.points.iter().map(|p| at(p.t, p.v)))
+                .chain(std::iter::once(last))
+                .collect();
+            painter.extend(Shape::dashed_line(
+                &knots,
+                Stroke::new(1.0, GUIDE),
+                3.0,
+                3.0,
+            ));
+        }
+        let eval = eval(shape, self.rising);
+        let steps = (rect.width() as usize).max(2);
+        let mut line = vec![pos2(rect.left(), first.y)];
+        line.extend((0..=steps).map(|i| {
+            let t = i as f64 / steps as f64;
+            at(t, eval.drawn(self.rising, t))
+        }));
+        line.push(pos2(rect.right(), last.y));
+        let mut fill = egui::Mesh::default();
+        let tint = side.colour.gamma_multiply(0.18);
+        for pair in line.windows(2) {
+            let [a, b] = pair else { continue };
+            let n = fill.vertices.len() as u32;
+            for p in [pos2(a.x, rect.bottom()), *a, *b, pos2(b.x, rect.bottom())] {
+                fill.colored_vertex(p, tint);
+            }
+            fill.add_triangle(n, n + 1, n + 2);
+            fill.add_triangle(n, n + 2, n + 3);
+        }
+        painter.add(fill);
+        let stroke = Stroke::new(1.5, side.colour);
+        if side.dotted {
+            painter.extend(Shape::dashed_line(&line, stroke, 1.5, 3.0));
+        } else {
+            painter.add(Shape::line(line, stroke));
+        }
+        for (end, centre) in ends(rect, span, self.rising) {
+            let filled = if choice == Some(Choice::End(end)) {
+                side.colour
+            } else {
+                Color32::from_gray(30)
+            };
+            painter.circle(centre, 4.0, filled, Stroke::new(2.0, side.colour));
+        }
+        if !has_points(shape.kind) {
+            return;
+        }
+        for (i, p) in shape.points.iter().enumerate() {
+            let big = choice == Some(Choice::Point(i));
+            painter.circle_filled(at(p.t, p.v), if big { 4.5 } else { 3.5 }, side.colour);
+            if big {
+                painter.circle_stroke(at(p.t, p.v), 4.5, Stroke::new(1.0, Color32::WHITE));
+            }
+        }
+    }
+
+    fn paint(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        shape: &CurveShape,
+        chosen: Option<usize>,
+        dragging: Option<usize>,
+    ) {
+        let painter = ui.painter_at(rect);
+        self.ground(&painter, rect);
         let at = |t: f64, v: f64| {
             pos2(
                 rect.left() + t as f32 * rect.width(),

@@ -141,6 +141,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let mut shown = vec![InspectorTab::Basics, InspectorTab::Triggers];
     if chosen == "group" {
         shown.push(InspectorTab::Mode);
+        if as_shown(view, chosen).is_some_and(|t| inspector::is_playlist(&t.cue)) {
+            shown.push(InspectorTab::Playlist);
+        }
     }
     let at = shown
         .iter()
