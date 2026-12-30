@@ -2651,11 +2651,16 @@ impl Run {
     /// ends, and the start goes on past it: the mark is for a start on any later one. So where they
     /// differ it is tried on the next sample too.
     fn check_playlist_marks(&self) -> Check {
-        self.check_marks_of(&self.engine, self.now).or_else(|_| {
-            let (mut later, now) = (self.engine.clone(), self.now + 1);
-            handle_all(&mut later, &self.ws, Input::Tick, now);
-            self.check_marks_of(&later, now)
-        })
+        self.check_marks_of(&self.engine, self.now)
+            .or_else(|wrong| {
+                let (mut later, now) = (self.engine.clone(), self.now + 1);
+                handle_all(&mut later, &self.ws, Input::Tick, now);
+                // A mark that the tick puts right was wrong.
+                if !later.playlist_marks().eq(self.engine.playlist_marks()) {
+                    return Err(wrong);
+                }
+                self.check_marks_of(&later, now)
+            })
     }
 
     fn check_marks_of(&self, engine: &CueEngine, now: SampleTime) -> Check {
