@@ -72,7 +72,12 @@ impl SlotFacts {
 
     fn of_run(run: &Run) -> Self {
         let group = run.group.is_some();
-        let failed = !group && run.is_broken();
+        // A group whose child failed goes on; one that started broken starts none.
+        let failed = if group {
+            run.static_broken
+        } else {
+            run.is_broken()
+        };
         let (voice, starts) = match run.voice {
             Voice::Started { at, .. } => (true, at),
             Voice::None | Voice::Loaded => (false, 0),

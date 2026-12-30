@@ -4048,3 +4048,46 @@ fn an_auditioned_playlist_crossfades_and_is_marked() {
     assert!(rig.engine.is_crossfading_out(id(10)));
     assert_eq!(rig.state(10), CueState::Idle, "not in the show");
 }
+
+/// A child that has left is over as it falls silent, though its voice would play on: moved on by hand,
+/// pressed again with nothing to come, or told a longer end. Its voice is stopped there.
+#[test]
+fn the_voice_of_a_child_that_has_left_ends_with_its_fall() {
+    let mut rig = blending(blended(1.0, false, vec![sound(10)]), &[]);
+    rig.start(0, 1);
+    rig.start(2000, 1);
+    rig.start(2100, 1);
+    let end = rig.tick(3000);
+    assert_eq!(stopped_voices(&end), [id(10)]);
+    assert_eq!(running_at(&end, 2), Some(3000));
+
+    let p = blended(1.0, false, vec![sound(10), sound(11)]);
+    let mut rig = blending(p, &[(10, 5000), (11, 9000)]);
+    rig.start(0, 1);
+    lasts(&mut rig, 0, 10, 5000);
+    rig.tick(4000);
+    lasts(&mut rig, 4100, 10, 6000);
+    let end = rig.tick(5000);
+    assert_eq!(stopped_voices(&end), [id(10)]);
+    assert_eq!(changes(&end, 10), [(CueState::Idle, 5000)]);
+}
+
+/// A group too short for the crossfade, started on its own, keeps only its pre-wait and reports no state.
+/// The playlist's mark is on it for as long, as a start would wait for it, and no longer.
+#[test]
+fn the_mark_follows_the_pre_wait_of_a_group_too_short_to_crossfade() {
+    let short = timed(grp(10, GroupMode::Timeline, vec![sound(20)]), 2.0, 0.0, DNC);
+    let mut rig = blending(
+        blended(1.0, false, vec![short, sound(11)]),
+        &[(20, 500), (11, 5000)],
+    );
+    assert_eq!(rig.problems(10), [CueProblem::ShorterThanCrossfade]);
+    let next = |rig: &Rig| rig.engine.next_in_playlist(id(1));
+    assert_eq!(next(&rig), Some(id(11)));
+    rig.start(0, 10);
+    assert_eq!(next(&rig), Some(id(10)));
+    rig.tick(1999);
+    assert_eq!(next(&rig), Some(id(10)));
+    rig.tick(2000);
+    assert_eq!(next(&rig), Some(id(11)));
+}
