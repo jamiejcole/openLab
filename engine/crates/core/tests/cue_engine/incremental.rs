@@ -1260,7 +1260,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(prop_cases(192)))]
 
     /// Whatever is edited, undone, redone, moved or deleted, and whenever files' lengths
-    /// arrive, the kept shown lengths equal all of them worked out again (`Twin::input`).
+    /// arrive or cues are disarmed and armed by cues, the kept shown lengths equal all of them worked out again (`Twin::input`).
     #[test]
     fn kept_shown_lengths_equal_a_full_recompute(
         steps in prop::collection::vec((done(), any::<bool>()), 1..40),
@@ -1342,6 +1342,35 @@ proptest! {
                         _ => Input::CuePassLengths { lengths },
                     });
                 }
+                // A Disarm or Arm cue run; what it changes is then written into the model, as
+                // the binary does.
+                11 | 12 => {
+                    let Some(target) = other else { continue };
+                    next += 1;
+                    let target = Some(target);
+                    let kind = match step.what {
+                        11 => CueKind::Disarm { target },
+                        _ => CueKind::Arm { target },
+                    };
+                    twin.edit(Command::AddCue {
+                        at: Position {
+                            list: list_id(1),
+                            parent: None,
+                            index: 0,
+                        },
+                        cue: crate::common::cue(next, kind),
+                        auto_number: false,
+                    });
+                    let said = twin.input(Input::Start { cue: id(next) });
+                    for action in said {
+                        if let Action::SetArmed { cue, armed } = action {
+                            twin.edit(Command::SetCueProperty {
+                                id: cue,
+                                property: CueProperty::Armed { value: armed },
+                            });
+                        }
+                    }
+                }
                 _ => {
                     let Some(command) = command else { continue };
                     let footprint = command.footprint();
@@ -1359,4 +1388,20 @@ proptest! {
         }
         twin.input(Input::Tick);
     }
+}
+
+#[test]
+fn a_group_added_back_with_changed_inner_groups_shows_their_new_lengths() {
+    let nested = |seconds| {
+        grp(
+            10,
+            GroupMode::Timeline,
+            vec![grp(11, GroupMode::Timeline, vec![wait(12, seconds)])],
+        )
+    };
+    let mut twin = Twin::new(vec![nested(1.0), memo(1)]);
+    readd(&mut twin, nested(5.0));
+    assert_eq!(twin.shown[&id(10)].length, Some(5.0));
+    twin.undo();
+    assert_eq!(twin.shown[&id(10)].length, Some(1.0));
 }
