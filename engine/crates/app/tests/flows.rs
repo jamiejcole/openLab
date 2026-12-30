@@ -18253,11 +18253,11 @@ fn group_lengths_in_show_mode_a_narrow_window_and_the_inspector() {
     assert!(says_mixed(&s, post), "two children's post-waits");
     select(&mut s, &[B, C]);
     assert_eq!(field_text(&s, name), "00:05.000");
-    select(&mut s, &[TIMELINE, A]);
+    select(&mut s, &[PLAYLIST, A]);
     assert!(says_mixed(&s, name), "a group and an Audio cue");
 
-    // A time of 99 hours is whole in every box of the column.
-    const MOST: f64 = 359_999.999;
+    // Every box of the column holds 99:59:59.999 whole; a day is the longest time a cue takes.
+    const MOST: f64 = 86_400.0;
     let most = "99:59:59.999";
     prop(&mut s, gl(A), CueProperty::PreWait { value: MOST });
     prop(&mut s, gl(HOLD), CueProperty::Duration { value: MOST });
@@ -18277,7 +18277,10 @@ fn group_lengths_in_show_mode_a_narrow_window_and_the_inspector() {
     let title = title_of(&s, gl(A));
     click_main_row(&mut s, &title);
     s.settle();
-    assert_eq!(field_text(&s, strings::field(Field::PreWait)), most);
+    assert_eq!(
+        field_text(&s, strings::field(Field::PreWait)),
+        "24:00:00.000"
+    );
     let column = [
         Field::Number,
         Field::Duration,

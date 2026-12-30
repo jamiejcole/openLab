@@ -1301,16 +1301,16 @@ final class GroupLengthFlowTests: XCTestCase {
         XCTAssertEqual(inspector.postWaitField.placeholderString, loc("inspector.mixed"), "their post-waits")
         field = await box([b, c])
         XCTAssertEqual(field.stringValue, "00:05.000")
-        field = await box([timeline, a])
+        field = await box([playlist, a])
         XCTAssertEqual(field.placeholderString, loc("inspector.mixed"), "a group and an Audio cue")
 
-        // A time of 99 hours is whole in every box of the column.
-        let most = 359_999.999
+        // Every box of the column holds 99:59:59.999 whole; a day is the longest time a cue takes.
+        let most = 86_400.0
         try await set(a, .preWait(most))
         try await set(hold, .duration(most))
         wc.cueList.selectAsUser([a])
         await assertEventually { inspector.shownIDs == [self.a] }
-        await assertEventually { inspector.preWaitField.stringValue == "99:59:59.999" }
+        await assertEventually { inspector.preWaitField.stringValue == "24:00:00.000" }
         func whole(_ when: String, line: UInt = #line) {
             inspector.view.window?.layoutIfNeeded()
             let column = [inspector.numberField, inspector.durationField, inspector.preWaitField, inspector.postWaitField]
