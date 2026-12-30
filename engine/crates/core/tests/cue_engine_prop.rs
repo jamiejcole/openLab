@@ -4314,7 +4314,8 @@ fn crossfading_case() -> impl Strategy<Value = Case> {
     };
     let list = (4u8..7, any::<u8>(), 12u8..16).prop_map(move |(group_mode, target, second)| Spec {
         group_mode,
-        target,
+        // One that takes time (`crossfade`).
+        target: if target % 6 == 0 { 3 } else { target },
         second,
         mode: 2,
         flag: true,
@@ -4345,7 +4346,8 @@ fn crossfading_case() -> impl Strategy<Value = Case> {
             dt,
             op: ops[op],
             a,
-            b,
+            // It stays on: an edit of a group is one of its order.
+            b: if ops[op] == 16 { b & !1 } else { b },
         });
     (
         list,
