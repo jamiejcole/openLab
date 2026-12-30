@@ -1326,6 +1326,7 @@ final class GroupLengthFlowTests: XCTestCase {
         window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
         whole("the least window")
         window.setContentSize(NSSize(width: 1200, height: 800))
+        try await set(a, .preWait(0))
 
         wc.popOutInspector(present: false)
         _ = await box([three])

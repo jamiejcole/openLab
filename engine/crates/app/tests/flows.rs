@@ -18298,7 +18298,7 @@ fn group_lengths_in_show_mode_a_narrow_window_and_the_inspector() {
     resize(&mut s, MIN_SIZE);
     whole(&mut s, &column, "the least window");
     resize(&mut s, egui::vec2(1280.0, 1600.0));
-    select(&mut s, &[THREE]);
+    select(&mut s, &[START_FIRST, RANDOM]);
     s.click(strings::POP_OUT);
     s.settle();
     s.frame();
