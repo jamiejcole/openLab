@@ -1,5 +1,5 @@
 {
-  "about": "The Playlist tab in the light appearance: off, on, with a point chosen, in Show Mode.",
+  "about": "The Playlist tab in the light appearance: off, on, with a point chosen, popped out in Show Mode.",
   "show": "Playlist",
   "media": {"media/a.wav": 10, "media/b.wav": 10, "media/c.wav": 10, "media/short.wav": 1},
   "window": {"width": 1400, "height": 900},
@@ -13,7 +13,7 @@
     {"click": "playlist-crossfade-graph", "at": [0.4, 0.4]},
     {"shot": "point-chosen"},
     {"click": "mode-switch", "at": [0.75, 0.5]},
-    {"click": "toggle-inspector"},
+    {"focus": "inspector-window"},
     {"shot": "show-mode"}
   ]
 }

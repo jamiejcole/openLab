@@ -238,18 +238,21 @@ final class PlaylistCrossfadeTests: XCTestCase {
         try await rig.advance(0.6)
         await assertEventually("the second plays") { self.store.cueStates[self.march]?.state == .running }
 
+        // Show Mode puts the docked inspector away; popped out it stays, to be read.
+        wc.popOutInspector(present: false)
+        wc.inspectorWindow?.window?.layoutIfNeeded()
         await wc.requestShowMode(true)
         await assertEventually { self.wc.isShowMode }
-        wc.setVisible(.inspector, true)  // Show Mode puts it away; the footer's button brings it back
-        wc.window?.contentView?.layoutSubtreeIfNeeded()
         let locked = live + [panel.onCheck, vc.groupLoopCheck, vc.groupShuffleCheck]
         XCTAssertTrue(locked.allSatisfy { !$0.isEnabled }, "Show Mode: read, not changed")
         XCTAssertEqual(panel.timeField.stringValue, CueTime.precise(2))
         XCTAssertFalse(panel.graph.isHidden, "the graph can be read")
         let sent = rig.wire.commands.count
+        let held = crossfade(house)
         try drag(from: place(0, 1), to: [place(0.3, 1)])
         XCTAssertNil(panel.graph.chosen)
         XCTAssertEqual(rig.wire.commands.count, sent, "nothing is sent")
+        XCTAssertEqual(crossfade(house), held)
     }
 
     /// The same flow's last part: two playlists chosen show what differs as mixed, and a change sets that part
