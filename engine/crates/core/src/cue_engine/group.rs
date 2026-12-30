@@ -303,12 +303,17 @@ impl CueEngine {
             return Some((span, span));
         };
         let action = span.saturating_sub(cx.secs(c.pre_wait, &self.config));
-        let plays = as_set || (self.is_armed(c) && !self.has_problems(c.id));
-        if !plays || action < overlap {
+        // One too short as it is set has a problem. One of cues that do not play now has none: it
+        // starts, and is over sooner.
+        let plays = match as_set {
+            true => action >= overlap,
+            false => self.is_armed(c) && !self.has_problems(c.id),
+        };
+        if !plays {
             return Some((0, 0));
         }
         let ahead = if overlaps(&c.kind) { overlap } else { 0 };
-        Some((span, span.saturating_sub(ahead)))
+        Some((span, span.saturating_sub(ahead.min(action))))
     }
 
     /// One pass of a playlist over `children`, from the first one's start.

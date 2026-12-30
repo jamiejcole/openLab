@@ -4423,3 +4423,22 @@ fn a_deep_nest_is_joined_by_when_it_is_over() {
     let said = plays_on(&mut rig, &lengths, said, 20_000);
     assert_eq!(running_at(&said, 13), Some(4000));
 }
+
+/// A group of cues that are all disarmed is waited for as long as its own pre-wait, crossfade or not:
+/// the playlist it is in lasts that much longer.
+#[test]
+fn a_group_of_disarmed_cues_counts_with_its_pre_wait() {
+    let mut off = sound(20);
+    off.armed = false;
+    let empty = timed(grp(12, TIMELINE, vec![off]), 1.0, 0.0, DNC);
+    let mut inner = blended(0.4, false, vec![sound(11), empty]);
+    inner.id = id(10);
+    let lengths = [(11, 3500), (20, 1000), (13, 5000)];
+    let mut rig = blending(blended(0.7, false, vec![inner, sound(13)]), &lengths);
+    let said = rig.start(0, 1);
+    // 12 waits from 3100 to 4100.
+    assert_eq!(
+        around_13(&mut rig, &lengths, said),
+        [Some(3400), Some(4100), Some(8400)]
+    );
+}
