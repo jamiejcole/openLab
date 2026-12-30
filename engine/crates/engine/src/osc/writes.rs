@@ -543,8 +543,8 @@ pub fn value(ws: &Workspace, cue: &Cue, field: CueField) -> Option<Value> {
 /// What `/cue/{n}/duration` reports: a Wait or Fade cue's duration, an Audio or Video cue's
 /// action length as the engine last reported it (`played`), 0 for a cue whose action is instant; `None`
 /// (an error reply) for an Audio or Video cue whose length is unknown (not probed, missing,
-/// looping until devamped, a still shown until stopped) and for a Group, whose length is
-/// not worked out here, and a Network cue on a text or hex patch, which has no duration.
+/// looping until devamped, a still shown until stopped) and for a Group, whose length the
+/// engine sends and no write or step changes, and a Network cue on a text or hex patch, which has no duration.
 pub fn action_length(ws: &Workspace, cue: &Cue, played: Option<f64>) -> Option<f64> {
     match &cue.kind {
         CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),

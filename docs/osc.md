@@ -386,8 +386,8 @@ the same way as one made in the app, Show Mode or not: it is the Edit right that
 | `/cue/{number}/notes` | string | |
 | `/cue/{number}/number` | string, int or float | an empty string clears the number; a number in use is an `error` |
 | `/cue/{number}/preWait` | seconds, 0 to 86400 | |
-| `/cue/{number}/postWait` | seconds, 0 to 86400 | a Wait cue's post-wait is its duration: reading or changing one is the other |
-| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only the duration of a Wait, Fade, Network, Mic or Timecode cue (a Network cue with a duration resends or fades its message over it; a Mic or Timecode cue with 0 runs until it is stopped). Reads that duration (an `error` for a Mic or Timecode cue that runs until stopped), an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error`, and so does a Network cue on a patch that sends text or hex, read or written |
+| `/cue/{number}/postWait` | seconds, 0 to 86400 | a Wait cue's post-wait is its duration: reading or changing one is the other. A playlist's child reads the time to the next one, as the cue list shows; a value written is stored, and read once the cue has left the playlist |
+| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only the duration of a Wait, Fade, Network, Mic or Timecode cue (a Network cue with a duration resends or fades its message over it; a Mic or Timecode cue with 0 runs until it is stopped). Reads that duration (an `error` for a Mic or Timecode cue that runs until stopped), an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group reads the length the cue list shows for it (0 where that is blank, zero or unknown) and takes no write (`error`); `error` too for a Network cue on a patch that sends text or hex, read or written |
 | `/cue/{number}/armed` | 1 or 0, or true or false | |
 | `/cue/{number}/flagged` | 1 or 0, or true or false | |
 | `/cue/{number}/{switch}/toggle` | none; Edit | flips a switch: `armed`, `flagged`, `fillStage`, `smooth`, `preserveAspectRatio`, `pathSmooth`, `preservePitch`, `infiniteLoop` or `playlist/doCrossfade`. The text `toggle` as the argument of one of them does the same. A cue without that switch is an `error` |
@@ -538,9 +538,9 @@ What a cue is and does, for a remote that shows it. All are read only:
 | `/cue/{number}/currentDuration` | seconds | as `duration`, and an `error` where that is one |
 | `/cue/{number}/preWaitElapsed` | seconds | how long the pre-wait has run; 0 when it is not running |
 | `/cue/{number}/percentPreWaitElapsed` | 0 to 1 | that as a share of the whole pre-wait |
-| `/cue/{number}/actionElapsed` | seconds | how long the cue's action has run; 0 when it is not running. It stands still while the cue is paused |
-| `/cue/{number}/percentActionElapsed` | 0 to 1 | that as a share of the whole action; 0 where no end is known (an endless loop) |
-| `/cue/{number}/postWaitElapsed` | seconds | how long the post-wait has run; 0 when it is not running |
+| `/cue/{number}/actionElapsed` | seconds | how long the cue's action has run; 0 when it is not running. It stands still while the cue is paused. A timeline or playlist group's stops at its shown length; a start-first or random group's counts on |
+| `/cue/{number}/percentActionElapsed` | 0 to 1 | that as a share of the whole action; 0 where no end is known (an endless loop), and for a group past its shown length or without one |
+| `/cue/{number}/postWaitElapsed` | seconds | how long the post-wait has run; 0 when it is not running. A playlist's child counts to the next one instead, and reads 0 once that has started |
 | `/cue/{number}/percentPostWaitElapsed` | 0 to 1 | that as a share of the whole post-wait |
 | `/cue/{number}/isActionRunning` | true or false | true while the action itself runs: not in a wait, not paused |
 | `/cue/{number}/isOverridden` | true or false | true while a switch of the Override Controls window holds back what the cue sends (Network, MIDI and Timecode cues). A Network cue whose host name has not been found yet: only when output to other devices and to this computer are both off |
@@ -637,7 +637,7 @@ what it shows. Updates carry no values themselves (`{ws}` is the workspace id):
 
 | Message | Sent when |
 |---|---|
-| `/update/workspace/{ws}/cue_id/{id}` | that cue changed: a property, its state (started, paused, stopped, finished, auditioned), or it was added, moved or removed. Its groups and list are named too |
+| `/update/workspace/{ws}/cue_id/{id}` | that cue changed: a property, its state (started, paused, stopped, finished, auditioned), the length or time to the next that the cue list shows for it, or it was added, moved or removed. Its groups and list are named too, except for a shown time |
 | `/update/workspace/{ws}/cue_id/__root__` | the cue lists changed shape, or too many cues changed at once to name them: ask for everything again |
 | `/update/workspace/{ws}/cueList/{list}/playbackPosition` | a playhead moved; the argument is the id of the cue it is on (none when it is past the end) |
 | `/update/workspace/{ws}/dashboard` | a cue started or a playhead moved |
@@ -754,7 +754,7 @@ argument, or a name that is none of these, is an `error`.
   [below](#cue-words-of-qlab-5-that-are-left-out).
 - A value out of range is refused whole with an `error` and changes nothing. QLab 5 sets a
   negative duration to 0 (and answers `error`), and takes a string as 0 without a reply.
-- `/cue/{number}/duration` answers `error` for a Group cue; QLab 5 answers the group's length.
+- The `continueMode` of a playlist's child reads the one stored in it; QLab 5 answers auto-continue.
 - `/panicInTime` takes at most 60 seconds, as the workspace's panic time does; QLab 5 takes any.
 - `/go/{number}` and `/go` with a number take no cue list's number: `/cue/{number}/start` starts a list.
 - `/currentCueList` cannot make a cart the active list.

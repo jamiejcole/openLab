@@ -199,6 +199,9 @@ pub struct Mirror {
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
     lengths: HashMap<CueId, f64>,
+    /// What the cue list shows of each group (its length) and of each playlist child (the time
+    /// to the next one), seconds, as the engine says it (`shown_times`); never worked out here.
+    shown: HashMap<CueId, (Option<f64>, Option<f64>)>,
     /// The length of each cue's file, and how many channels it has, where the engine knows them.
     files: HashMap<CueId, (Option<f64>, Option<u16>)>,
     /// Cues running or previewing on the audition outputs.
@@ -258,6 +261,9 @@ impl Mirror {
             revision: snapshot.revision,
             runtime_seq: snapshot.runtime_seq,
             document: snapshot.document,
+            shown: (snapshot.shown_times.iter())
+                .map(|times| (times.cue, (times.length, times.post_wait)))
+                .collect(),
             lengths: snapshot
                 .media_durations
                 .iter()
@@ -332,6 +338,37 @@ impl Mirror {
         let whole = remaining.map(|left| elapsed + left).filter(|w| *w > 0.0);
         let share = whole.map_or(0.0, |whole| (elapsed / whole).clamp(0.0, 1.0));
         (elapsed, share)
+    }
+
+    /// The length a group is shown to last (`None`: blank), and a playlist child's time to the
+    /// next one.
+    fn shown_times(&self, cue: CueId) -> (Option<f64>, Option<f64>) {
+        self.shown.get(&cue).copied().unwrap_or_default()
+    }
+
+    /// As [`Self::progress`] for the action, which a group counts no further than its shown
+    /// length (a blank one has none to stop at).
+    fn action_progress(&self, cue: &Cue) -> (f64, f64) {
+        let (elapsed, share) = self.progress(cue.id, Part::Action);
+        match self.shown_times(cue.id).0 {
+            Some(length) if matches!(cue.kind, CueKind::Group { .. }) => {
+                (elapsed.min(length), share)
+            }
+            _ => (elapsed, share),
+        }
+    }
+
+    /// The post-wait's progress. A playlist's child counts to the next one instead of its own:
+    /// nothing once that is reached or the next has started.
+    fn post_wait_progress(&self, cue: CueId) -> (f64, f64) {
+        let Some(to_next) = self.shown_times(cue).1 else {
+            return self.progress(cue, POST_WAIT);
+        };
+        let elapsed = self.progress(cue, Part::Action).0;
+        if elapsed >= to_next || self.falling.contains(&cue) {
+            return (0.0, 0.0);
+        }
+        (elapsed, elapsed / to_next)
     }
 
     /// Whether an Override Controls switch holds back what the cue sends.
@@ -493,6 +530,7 @@ impl Mirror {
         let mut updates = Updates::default();
         let mut playheads = Vec::new();
         let mut states: Vec<CueId> = Vec::new();
+        let mut timed: Vec<CueId> = Vec::new();
         for change in changes {
             match change {
                 RuntimeChange::CueState {
@@ -558,6 +596,13 @@ impl Mirror {
                         None => self.lengths.remove(&media.cue),
                     };
                 }
+                RuntimeChange::ShownTimes(times) => {
+                    match (times.length, times.post_wait) {
+                        (None, None) => self.shown.remove(&times.cue),
+                        now => self.shown.insert(times.cue, now),
+                    };
+                    push_told(&mut timed, times.cue);
+                }
                 RuntimeChange::Playhead {
                     list, cue, active, ..
                 } => {
@@ -577,9 +622,12 @@ impl Mirror {
                 _ => {}
             }
         }
-        if states.len() > MAX_CUE_UPDATES {
+        if states.len() > MAX_CUE_UPDATES || timed.len() > MAX_CUE_UPDATES {
             updates.root = true;
         } else {
+            for cue in timed {
+                updates.cue(cue);
+            }
             for cue in states {
                 updates.cue(cue);
                 if let Some(place) = locate(&self.workspace, cue) {
@@ -894,10 +942,13 @@ impl MirrorShow<'_> {
             CueField::ColorName | CueField::LiveColorName => json!(cue.color.shared_name()),
             CueField::PreWaitElapsed => json!(self.0.progress(id, PRE_WAIT).0),
             CueField::PercentPreWaitElapsed => json!(self.0.progress(id, PRE_WAIT).1),
-            CueField::PostWaitElapsed => json!(self.0.progress(id, POST_WAIT).0),
-            CueField::PercentPostWaitElapsed => json!(self.0.progress(id, POST_WAIT).1),
-            CueField::ActionElapsed => json!(self.0.progress(id, Part::Action).0),
-            CueField::PercentActionElapsed => json!(self.0.progress(id, Part::Action).1),
+            CueField::PostWaitElapsed => json!(self.0.post_wait_progress(id).0),
+            CueField::PercentPostWaitElapsed => json!(self.0.post_wait_progress(id).1),
+            CueField::ActionElapsed => json!(self.0.action_progress(cue).0),
+            CueField::PercentActionElapsed => json!(self.0.action_progress(cue).1),
+            CueField::PostWait if self.0.shown_times(id).1.is_some() => {
+                json!(self.0.shown_times(id).1?)
+            }
             CueField::IsActionRunning => json!(matches!(
                 state,
                 Some(WireCueState::Running | WireCueState::Fading | WireCueState::Stopping)
@@ -946,6 +997,11 @@ impl MirrorShow<'_> {
             CueField::Name => json!(cue.name),
             CueField::Number => json!(cue.number.as_deref().unwrap_or("")),
             CueField::Notes => json!(cue.notes),
+            CueField::Duration | CueField::CurrentDuration
+                if matches!(cue.kind, CueKind::Group { .. }) =>
+            {
+                json!(self.0.shown_times(id).0.unwrap_or(0.0))
+            }
             CueField::Duration | CueField::CurrentDuration => {
                 let played = self.0.lengths.get(&id).copied();
                 json!(writes::action_length(&self.0.workspace, cue, played)?)
@@ -2218,6 +2274,60 @@ mod tests {
         assert_eq!(read(&m, 2, CueField::PostWaitElapsed), 0.0);
     }
 
+    /// A playlist child's post-wait is the shown time to the next one, counted by its own action
+    /// until then and not once it falls; told nothing any more, the cue reads its own again.
+    #[test]
+    fn a_shown_post_wait_counts_to_the_join_and_goes_with_it() {
+        let mut m = mirror(1);
+        let progress = Arc::new(LatestProgress::default());
+        m.follow(Followed {
+            doc: DocId(3),
+            progress: progress.clone(),
+            overrides_off: Arc::default(),
+            go_windows: Arc::default(),
+        });
+        let read = |m: &Mirror, field| {
+            let value = MirrorShow(m).cue_property(cue_id(1), field);
+            value.and_then(|v| v.as_f64()).unwrap()
+        };
+        let shown = |post_wait| {
+            RuntimeChange::ShownTimes(openlab_core::protocol::CueShownTimes {
+                cue: cue_id(1),
+                length: None,
+                post_wait,
+            })
+        };
+        let at = |elapsed| ServerMessage::Progress {
+            items: vec![ProgressItem {
+                cue: cue_id(1),
+                elapsed,
+                remaining: None,
+                position: None,
+            }],
+            waits: Vec::new(),
+            patches: Vec::new(),
+        };
+        m.runtime(1, &[state(1, WireCueState::Running), shown(Some(4.0))]);
+        progress.note(DocId(3), &at(1.0));
+        assert_eq!(read(&m, CueField::PostWait), 4.0);
+        assert_eq!(read(&m, CueField::PostWaitElapsed), 1.0);
+        assert_eq!(read(&m, CueField::PercentPostWaitElapsed), 0.25);
+        progress.note(DocId(3), &at(4.0));
+        assert_eq!(read(&m, CueField::PostWaitElapsed), 0.0);
+        progress.note(DocId(3), &at(1.0));
+        let falling = RuntimeChange::CueState {
+            cue: cue_id(1),
+            state: WireCueState::Running,
+            reason: None,
+            tailing: false,
+            crossfade: Some(openlab_core::protocol::WireCrossfade::Out),
+        };
+        m.runtime(2, &[falling]);
+        assert_eq!(read(&m, CueField::PostWaitElapsed), 0.0);
+        m.runtime(3, &[shown(None)]);
+        assert_eq!(read(&m, CueField::PostWait), 0.0);
+    }
+
     fn text_of(text: &str) -> CueKind {
         CueKind::Text {
             stage: None,
@@ -2349,7 +2459,7 @@ mod tests {
         assert_eq!(MirrorShow(&m).audition_windows(), None);
     }
 
-    /// Duration is read for every cue but Audio and Group and written only for Wait and Fade
+    /// Duration is read for every cue but Audio and written only for Wait and Fade
     /// cues; a Wait cue's post-wait reads as its duration.
     #[test]
     fn durations_are_read_and_written_by_kind() {
@@ -2373,7 +2483,8 @@ mod tests {
         assert_eq!(read(1, CueField::PostWait), Some(json!(2.5)));
         assert_eq!(read(2, CueField::Duration), Some(json!(0.0)));
         assert_eq!(read(2, CueField::PostWait), Some(json!(1.5)));
-        assert_eq!(read(3, CueField::Duration), None);
+        // A group's is what the engine says it shows: nothing told yet reads 0.
+        assert_eq!(read(3, CueField::Duration), Some(json!(0.0)));
         assert_eq!(read(4, CueField::Duration), Some(json!(0.0)));
         let write = |n, field| show.writable(cue_id(n), field);
         assert!(write(1, CueField::Duration));

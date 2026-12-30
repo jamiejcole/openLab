@@ -708,9 +708,7 @@ fn a_running_group_counts_with_a_bar() {
     // Next by hand: the length stays and the count goes on.
     start(&mut s, 10);
     s.run(SEC * 2);
-    s.transport(TransportAction::PlaylistNext {
-        cue: id(10),
-    });
+    s.transport(TransportAction::PlaylistNext { cue: id(10) });
     counts(after(&mut s, 1.0, 10), 3.0, 14.0);
     // An edit while it runs: the new length at once.
     edit(&mut s, 12, CueProperty::PreWait { value: 4.0 });
@@ -720,7 +718,10 @@ fn a_running_group_counts_with_a_bar() {
     // Loaded to a time: the point, and the rest of the length, which an edit changes too.
     for (n, length) in [(1, 10.0), (10, 18.0)] {
         s.take_outbound();
-        s.transport(TransportAction::Load { cue: id(n), at: 5.0 });
+        s.transport(TransportAction::Load {
+            cue: id(n),
+            at: 5.0,
+        });
         counts(after(&mut s, 1.0, n), 5.0, length);
     }
     edit(&mut s, 2, CueProperty::PreWait { value: 2.0 });
@@ -758,7 +759,10 @@ fn past_its_length_or_without_one() {
         start(&mut s, n);
         counts(after(&mut s, 1.0, n), 1.0, length);
         let past = after(&mut s, 2.0, n).expect("an item");
-        assert!(past.elapsed > length && past.remaining.is_none(), "{past:?}");
+        assert!(
+            past.elapsed > length && past.remaining.is_none(),
+            "{past:?}"
+        );
         assert_eq!(run_state(&s, n), openlab_core::CueState::Running);
         s.transport(TransportAction::StopAll);
         s.run(SEC / 2);
@@ -803,7 +807,9 @@ fn the_time_to_the_join_counts() {
     )]);
     let post = |s: &OfflineShow, n: u128| {
         let all = s.control().snapshot().shown_times;
-        all.iter().find(|t| t.cue == id(n)).and_then(|t| t.post_wait)
+        all.iter()
+            .find(|t| t.cue == id(n))
+            .and_then(|t| t.post_wait)
     };
     assert_eq!(
         (post(&s, 11), post(&s, 12), post(&s, 13)),
@@ -828,9 +834,7 @@ fn the_time_to_the_join_counts() {
     let b = after(&mut s, 1.0, 12).expect("B's item");
     assert!(b.elapsed < 1.0, "{b:?}");
     // Next by hand: the old child is marked as falling, the new one's count starts.
-    s.transport(TransportAction::PlaylistNext {
-        cue: id(10),
-    });
+    s.transport(TransportAction::PlaylistNext { cue: id(10) });
     let c = after(&mut s, 0.5, 13).expect("C's item");
     assert!((c.elapsed - 0.5).abs() < 0.1, "{c:?}");
     assert!(s.control().engine().is_crossfading_out(id(12)));

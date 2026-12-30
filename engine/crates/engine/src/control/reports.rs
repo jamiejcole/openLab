@@ -248,7 +248,11 @@ impl DocCx<'_> {
             // What stands at a point (loaded cues, then previews): one more message when it changes,
             // so a stopped preview's item is withdrawn and the loaded point it covered comes back.
             let mut standing = loaded.clone();
-            standing.extend(previews.iter().map(|p| (p.cue, p.elapsed, p.position, None)));
+            standing.extend(
+                previews
+                    .iter()
+                    .map(|p| (p.cue, p.elapsed, p.position, None)),
+            );
             let loaded_changed = standing != self.doc.last_loaded;
             // Patches a Fade cue moved: with every message while there are any, and in one of
             // their own when they change (a Fade moving them, a Reset putting them back).

@@ -10,6 +10,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 ## Must not break
 - The control thread is never waited for or blocked by OSC. One OSC task owns all OSC state; sockets only pass bytes through bounded queues.
 - OSC adds no engine behaviour: each accepted message becomes the same `command`/`transport` input a UI client sends (`docs/protocol.md`).
+- Group lengths and a playlist child's time to the next are the engine's `shown_times`, mirrored; the copy never works one out. A group takes no duration write (`docs/osc.md`).
 - Everything is bounded (datagrams, frames, matches, matching work, replies, inputs, peers, connections, per-IP bytes). Hostile or malformed input is dropped and counted, never reaches the engine, never panics or hangs. A limit applies on every path that creates the data.
 - We must never become a reflection amplifier: a spoofable UDP source is held to a per-IP byte budget (see `listener-limits`).
 - Rights are judged on address and argument count before any cue lookup, so a refusal reveals nothing about which cues exist.
@@ -138,7 +139,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
 | `/cue/{number}/preWait`, `/postWait` | one number, 0 to 86400 (a day) | `command set_cue_property`. A Wait cue's post-wait is its duration: read as the duration, and core writes the duration (Q350) |
-| `/cue/{number}/duration` | one number, 0 to 86400 | `command set_cue_property` `duration`, Wait, Fade, Network, Mic and Timecode cues only (`writes::takes`; `error` for others; a positive one on a Network cue makes it resend). Read: a Wait, Fade or Network cue's duration, an Audio cue's action length from the media durations the copy follows (`error` while unknown), 0 for an instant cue, `error` for a Group (Q356) and for a Network cue on a text or hex patch, read or written (Q1490) |
+| `/cue/{number}/duration` | one number, 0 to 86400 | `command set_cue_property` `duration`, Wait, Fade, Network, Mic and Timecode cues only (`writes::takes`; `error` for others; a positive one on a Network cue makes it resend). Read: a Wait, Fade or Network cue's duration, an Audio cue's action length from the media durations the copy follows (`error` while unknown), 0 for an instant cue, a Group's shown length (Q356), `error` for a Network cue on a text or hex patch, read or written (Q1490) |
 | `/cue/{number}/armed`, `/flagged` | int 0/1 or OSC boolean | `command set_cue_property` |
 | `/cue/{number}/{switch}/toggle`, `/{switch} "toggle"` | none | the other way round of what the control loop has (`toggle_here`), for `CueField::is_switch`, core's `OSC_DICTIONARY_SWITCHES` and a named list's `armed` and `flagged`. As any write: Edit, each match of a pattern |
 | `/cue/{number}/{field}/+`, `/-`, each also `/{step}` | the step, or none with it in the address | `Verb::Step`: `step_asked` judges the message, the control loop works out the value (`writes::stepped`) and sends it through the field's plain write (see Steps below). Edit |
@@ -268,7 +269,7 @@ Only the last message per peer is remembered and a dropped repeat does not renew
 - A reply too large for a datagram becomes an `error` reply; QLab sends nothing.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group, Cue List are ours (not measured; assumed).
 - Cue lists answer patterns only for `name`, `number`, `uniqueID` (and a cart for `cartRows`, `cartColumns`).
-- An out-of-range `duration` is refused whole; QLab sets 0 and answers `error` for a negative one, and 0 without a reply for a string (Q353). `/duration` of a Group is `error` (Q356). A Load cue's time has no address, as in QLab (Q354).
+- An out-of-range `duration` is refused whole; QLab sets 0 and answers `error` for a negative one, and 0 without a reply for a string (Q353). A Load cue's time has no address, as in QLab (Q354).
 - `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo` and `/redo` are refused in Show Mode (Q2173).
 - No other application/workspace queries.
 
