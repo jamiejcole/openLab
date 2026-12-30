@@ -11,7 +11,7 @@ use crate::model::{CueId, Workspace};
 use crate::tree;
 
 use super::audition::Route;
-use super::crossfade::overlaps;
+use super::crossfade::{Turn, overlaps};
 use super::operations::StopHow;
 use super::repeats::Act;
 use super::run::{Aim, Aimed, Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
@@ -34,6 +34,27 @@ struct Pass {
     next: SampleTime,
     /// Where the last of them is over.
     end: SampleTime,
+}
+
+/// What has a playlist go on to its next child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    /// The operator, or its own start.
+    ByHand,
+    /// The child before is over.
+    Over,
+    /// This child begins to fall, before its end.
+    Join(CueId),
+}
+
+/// What came of that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Came {
+    /// A child plays now.
+    Child,
+    /// It is the turn of one that still falls: it can start on this sample.
+    Falls(SampleTime),
+    Nothing,
 }
 
 /// A random group's round-robin memory (engine only: not saved, gone with the engine).
@@ -225,7 +246,7 @@ impl CueEngine {
                 let overlap = self.crossfade_of(ws, group).map(|s| s.frames);
                 if !self.playlist_spent(children, (*loop_, overlap), offset, cx) {
                     self.start_at_aim(group, offset, cx);
-                    self.playlist_next(group, at, None, cx);
+                    self.playlist_next(group, at, Step::ByHand, cx);
                     self.cut_broken_wait(group, at, cx);
                 }
             }
@@ -657,17 +678,17 @@ impl CueEngine {
     /// afresh). Stops trying after a pass in which nothing could start, or when it is cut
     /// as a cycle is, so a playlist of broken or zero-length children cannot spin.
     ///
-    /// With a crossfade, one that would not play is passed over at once, whatever its pre-wait, and
-    /// one that still falls is cut to start again. `ahead` is the child that begins to fall on `at`
-    /// before its end: if nothing can start there ([`Self::joins`]), the playlist stays with it.
-    /// Returns whether a child plays now.
+    /// With a crossfade, one that would not play is passed over at once, whatever its pre-wait. One
+    /// that still falls is cut to start again by hand only: else it is waited for
+    /// ([`Self::still_falls`]). At a join with nothing to start there ([`Self::joins`]) the playlist
+    /// stays with the child that plays.
     pub(super) fn playlist_next(
         &mut self,
         group: CueId,
         at: SampleTime,
-        ahead: Option<CueId>,
+        step: Step,
         cx: &mut Ctx,
-    ) -> bool {
+    ) -> Came {
         let ws = cx.ws;
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, shuffle },
@@ -675,7 +696,7 @@ impl CueEngine {
             ..
         }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
-            return false;
+            return Came::Nothing;
         };
         let crossfades = self.crossfade_of(ws, group).is_some();
         let route = self.route_of(group);
@@ -686,13 +707,18 @@ impl CueEngine {
                 phase: Phase::Action { .. },
                 ..
             }) if !g.stopping && g.devamp.is_none() && g.halt.is_none() => g.playlist.take(),
-            _ => return false,
+            _ => return Came::Nothing,
         };
-        let stays = ahead.and(state.clone());
+        // Only at a join, so only with a crossfade: a shuffled one's order is copied with it.
+        let stays = match step {
+            Step::Join(_) => state.clone(),
+            Step::ByHand | Step::Over => None,
+        };
         // A pass began in this call: ending it again means a whole pass in which nothing started.
         let mut wrapped = false;
         let mut attempts = children.len().saturating_mul(2).saturating_add(2);
         let mut playing = None;
+        let mut falls = None;
         while attempts > 0 {
             attempts -= 1;
             let next = match state.as_mut() {
@@ -764,12 +790,14 @@ impl CueEngine {
                     p.current = Some((child, u64::MAX));
                     continue;
                 }
-                if ahead.is_some_and(|ahead| !self.joins(c, ahead, at, cx)) {
+                if matches!(step, Step::Join(ahead) if !self.joins(c, ahead, cx)) {
                     break;
                 }
-                if self.is_leaving(child) {
-                    self.as_of(at, cx, |e, cx| e.stop_tree(child, StopHow::Cut, cx));
+                falls = self.still_falls(c, step, at, cx);
+                if falls.is_some() {
+                    break;
                 }
+                self.cut_leaving(child, at, cx);
             }
             self.start(child, at, route, cx);
             if let Some(Slot::Active(run)) = self.slots.get(&child) {
@@ -791,7 +819,11 @@ impl CueEngine {
             g.playlist = state;
             g.cut_short &= !plays;
         }
-        plays
+        match falls {
+            _ if plays => Came::Child,
+            Some(until) => Came::Falls(until),
+            None => Came::Nothing,
+        }
     }
 
     /// Whether the child `c` of a playlist that crossfades plays if it is started now. One that has a
@@ -909,7 +941,7 @@ impl CueEngine {
                 }
                 e.resume_tree(group, at, cx);
             }
-            e.playlist_next(group, at, None, cx);
+            e.playlist_next(group, at, Step::ByHand, cx);
             if !e.any_busy_child(group) {
                 let now = cx.now;
                 e.resolve_group(group, Exit::Completed, now, cx);
@@ -990,16 +1022,18 @@ impl CueEngine {
     /// broke, on `at`: the playlist the run started in moves on to its next child (also if the
     /// cue was dragged out of it meanwhile); a playlist that is not running starts the child
     /// after it (`follow_through`, only while the cue is still its child). A cue moved into a
-    /// playlist while it ran starts nothing there.
+    /// playlist while it ran starts nothing there. `turn`: what its end is to the playlist, by its
+    /// crossfade.
     pub(super) fn child_action_done(
         &mut self,
         cue: CueId,
         seq: u64,
         started_in: Option<CueId>,
+        turn: Turn,
         at: SampleTime,
         cx: &mut Ctx,
     ) {
-        let Some(parent) = started_in else {
+        let Some(parent) = started_in.filter(|_| turn != Turn::Nothing) else {
             return;
         };
         if !matches!(self.slots.get(&parent), Some(Slot::Active(_))) {
@@ -1008,7 +1042,9 @@ impl CueEngine {
             if self.plays_in_show(parent) {
                 return;
             }
-            self.follow_through(parent, cue, at, false, cx);
+            if turn == Turn::Next || !self.starts_again(parent, cue, at, cx) {
+                self.follow_through(parent, cue, at, Step::Over, cx);
+            }
             return;
         }
         let Some(Run {
@@ -1024,7 +1060,13 @@ impl CueEngine {
         else {
             return;
         };
-        if g.playlist.as_ref().and_then(|p| p.current) != Some((cue, seq)) {
+        let current = g.playlist.as_ref().and_then(|p| p.current);
+        let waits = match turn {
+            // Unless the operator has moved it on since.
+            Turn::Again => current.is_none() && !g.cut_short,
+            _ => current == Some((cue, seq)),
+        };
+        if !waits {
             return;
         }
         if paused_at.is_some() {
@@ -1032,7 +1074,7 @@ impl CueEngine {
             g.advance = true;
             return;
         }
-        self.playlist_next(parent, at, None, cx);
+        self.playlist_next(parent, at, Step::Over, cx);
     }
 
     /// `cue` (run `seq`), the current child of a running playlist, broke while playing (QLab
@@ -1075,20 +1117,7 @@ impl CueEngine {
         if g.stopping || g.devamp.is_some() || g.halt.is_some() || p.current != Some((cue, seq)) {
             return;
         }
-        let remaining: Vec<&Cue> = if p.order.is_empty() {
-            // After the broken child as the group stands now (where it stood, if it has left).
-            let after = children
-                .iter()
-                .position(|c| c.id == cue)
-                .map_or(p.index, |i| i.saturating_add(1));
-            children.iter().skip(after).collect()
-        } else {
-            p.order
-                .iter()
-                .skip(p.pos.saturating_add(1))
-                .filter_map(|id| children.iter().find(|c| c.id == *id))
-                .collect()
-        };
+        let remaining = self.still_to_come(children, p);
         let overlap = self.crossfade_of(ws, parent).map(|s| s.frames);
         let rest = if *loop_ || end.is_none() {
             None
@@ -1107,6 +1136,146 @@ impl CueEngine {
                 end: end.map(|e| e.max(start)),
             };
         }
+    }
+
+    /// The children `p` has still to play in its pass: after its current one as the group stands now
+    /// (where it stood, if it has left), or from where it is to start.
+    fn still_to_come<'c>(&self, children: &'c [Cue], p: &PlaylistRun) -> Vec<&'c Cue> {
+        let past = usize::from(p.current.is_some());
+        if !p.order.is_empty() {
+            let rest = p.order.iter().skip(p.pos.saturating_add(past));
+            return (rest.filter_map(|id| children.get(self.position_in(children, *id)?)))
+                .collect();
+        }
+        let current = (p.current).and_then(|(c, _)| self.position_in(children, c));
+        let from = current.map_or(p.index, |i| i.saturating_add(1));
+        children.iter().skip(from).collect()
+    }
+
+    /// The sample the action of `cue`, which has a run, is over on, by what runs in it now and what
+    /// that goes on to start. `None` if nobody knows: something in it is paused, being stopped or of
+    /// no known end, or goes on by chance or for ever.
+    pub(super) fn action_over(&mut self, cue: &Cue, depth: usize, cx: &Ctx) -> Option<SampleTime> {
+        let run = self.slots.run(&cue.id)?;
+        if depth > crate::validate::MAX_GROUP_DEPTH
+            || run.paused_at.is_some()
+            || run.stop_end.is_some()
+            || run.is_group_stopping()
+        {
+            return None;
+        }
+        let end = match run.phase {
+            Phase::PreWait { until } if run.is_broken() => return Some(until),
+            Phase::PreWait { .. } if run.seek.is_some() => return None,
+            Phase::PreWait { until } => {
+                let action = (self.span_of(cue, depth, false, cx)?)
+                    .saturating_sub(cx.secs(cue.pre_wait, &self.config))
+                    .saturating_sub(run.action_offset);
+                return Some(until.saturating_add(action));
+            }
+            Phase::Action { end, .. } => end,
+            Phase::Done => return Some(0),
+        };
+        let Some(g) = &run.group else {
+            return end;
+        };
+        let CueKind::Group { mode, children, .. } = &cue.kind else {
+            return None;
+        };
+        if g.halt.is_some() {
+            return None;
+        }
+        let goes_on = g.devamp.is_none() && !g.cut_short;
+        let playlist = g.playlist.clone().filter(|_| goes_on);
+        let below = depth.saturating_add(1);
+        // Each asked once, or a deep nest would take for ever.
+        let mut busy = Vec::new();
+        let mut over = 0;
+        for id in self.slots.children(cue.id) {
+            if id != cue.id {
+                let c = self.cue_in(cx.ws, id)?;
+                let ends = self.action_over(c, below, cx)?;
+                over = over.max(ends).max(self.continues_on(c, cx).unwrap_or(0));
+                busy.push((c, ends));
+            }
+        }
+        match mode {
+            GroupMode::Timeline => Some(over),
+            GroupMode::StartRandom => None,
+            GroupMode::StartFirstAndEnter | GroupMode::StartFirstAndGoToNext => {
+                for (c, ends) in busy {
+                    let run = self.slots.run(&c.id)?;
+                    let follows = match run.phase {
+                        Phase::PreWait { .. } => c.continue_mode == ContinueMode::AutoFollow,
+                        _ => run.follow,
+                    };
+                    let next = self.continues_on(c, cx).or(follows.then_some(ends));
+                    let after = (self.position_in(children, c.id))
+                        .and_then(|i| children.get(i.saturating_add(1)..));
+                    if let Some((next, after)) = next.zip(after) {
+                        let rest = self.chain_span(after, below, false, cx)?;
+                        over = over.max(next.saturating_add(rest));
+                    }
+                }
+                Some(over)
+            }
+            GroupMode::Playlist { loop_, .. } => {
+                let Some(p) = playlist else {
+                    return Some(over);
+                };
+                let Some(mut next) = self.goes_on_at(cue, &p, &busy) else {
+                    return Some(over);
+                };
+                if *loop_ {
+                    return None;
+                }
+                let overlap = self.crossfade_in(cue).map(|s| s.frames);
+                for c in self.still_to_come(children, &p) {
+                    let (span, step) = self.turn_of(c, overlap, (below, false), cx)?;
+                    // One that still falls is waited for.
+                    if overlap.is_some()
+                        && span > 0
+                        && self.is_leaving(c.id)
+                        && let Some((_, ends)) = busy.iter().find(|(b, _)| b.id == c.id)
+                    {
+                        next = next.max(*ends);
+                    }
+                    over = over.max(next.saturating_add(span));
+                    next = next.saturating_add(step);
+                }
+                Some(over)
+            }
+        }
+    }
+
+    /// The sample the auto-continue of the running `cue` fires on.
+    fn continues_on(&self, cue: &Cue, cx: &Ctx) -> Option<SampleTime> {
+        let run = self.slots.run(&cue.id)?;
+        match run.phase {
+            Phase::PreWait { until } => (self.effective_continue(cx.ws, cue)
+                == ContinueMode::AutoContinue)
+                .then(|| until.saturating_add(cx.secs(cue.effective_post_wait(), &self.config))),
+            Phase::Action { .. } | Phase::Done => run.post_wait,
+        }
+    }
+
+    /// Where the running playlist `group`, at `p`, starts its next child, `busy` being those that run,
+    /// each with its end. `None` if it starts none any more.
+    fn goes_on_at(
+        &self,
+        group: &Cue,
+        p: &PlaylistRun,
+        busy: &[(&Cue, SampleTime)],
+    ) -> Option<SampleTime> {
+        let overlap = self.crossfade_in(group).map_or(0, |s| s.frames);
+        busy.iter().find_map(|(c, ends)| {
+            let run = self.slots.run(&c.id)?;
+            let waited_for = match p.current {
+                Some(current) => current == (c.id, run.seq) && run.turn() == Turn::Next,
+                None => run.turn() == Turn::Again,
+            };
+            waited_for.then(|| run.joins_on(*ends, &c.kind, overlap))
+        })
     }
 
     /// The nominal end of `run`, the runtime of the Audio cue `cue`: its known end, else its
@@ -1290,16 +1459,15 @@ impl CueEngine {
     /// one a looping playlist wraps to its first child and keeps going until stopped (Q4), a
     /// non-looping one ends. The group itself does not run, so it fires no continue of its own.
     /// Children a start refuses (broken at run time and not reset) are passed over, at most one
-    /// round of them per call. `falls`: `cue` has not ended, but begins to fall there, as in
-    /// [`Self::playlist_next`]. Returns whether a child plays now.
+    /// round of them per call. `step` as in [`Self::playlist_next`].
     pub(super) fn follow_through(
         &mut self,
         group: CueId,
         cue: CueId,
         at: SampleTime,
-        falls: bool,
+        step: Step,
         cx: &mut Ctx,
-    ) -> bool {
+    ) -> Came {
         let ws = cx.ws;
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
@@ -1307,10 +1475,10 @@ impl CueEngine {
             ..
         }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
-            return false;
+            return Came::Nothing;
         };
         let Some(index) = self.position_in(children, cue) else {
-            return false;
+            return Came::Nothing;
         };
         let crossfades = self.crossfade_of(ws, group).is_some();
         let route = self.route_of(cue);
@@ -1326,19 +1494,35 @@ impl CueEngine {
                 if !self.arrives(next, route, cx) {
                     continue;
                 }
-                if falls && !self.joins(next, cue, at, cx) {
-                    return false;
+                if matches!(step, Step::Join(ahead) if !self.joins(next, ahead, cx)) {
+                    return Came::Nothing;
                 }
-                if self.is_leaving(next.id) {
-                    self.as_of(at, cx, |e, cx| e.stop_tree(next.id, StopHow::Cut, cx));
+                if let Some(until) = self.still_falls(next, step, at, cx) {
+                    return Came::Falls(until);
                 }
+                self.cut_leaving(next.id, at, cx);
             }
             self.start(next.id, at, route, cx);
-            if matches!(self.slots.get(&next.id), Some(Slot::Active(_))) {
-                return true;
+            if self.busy(next.id) {
+                return Came::Child;
             }
         }
-        false
+        Came::Nothing
+    }
+
+    /// `cue`, whose fall in the playlist `group`, which has no run, was waited for, is over: it
+    /// starts again. False if it does not.
+    fn starts_again(&mut self, group: CueId, cue: CueId, at: SampleTime, cx: &mut Ctx) -> bool {
+        let route = self.route_of(cue);
+        let Some(model) = self.cue_in(cx.ws, cue) else {
+            return false;
+        };
+        if self.parent_of(cx.ws, cue) != Some(group) || !self.arrives(model, route, cx) {
+            return false;
+        }
+        self.cut_leaving(cue, at, cx);
+        self.start(cue, at, route, cx);
+        self.busy(cue)
     }
 
     /// Carries out what groups must do now that some of their children's runtimes have ended.
@@ -1397,14 +1581,21 @@ impl CueEngine {
     }
 
     /// Whether the child the running playlist `group` waits for is no more.
-    fn has_lost_its_child(&self, group: CueId) -> bool {
+    fn has_lost_its_child(&mut self, group: CueId) -> bool {
         let Some(Run { group: Some(g), .. }) = self.slots.run(&group) else {
             return false;
         };
-        let current = g.playlist.as_ref().and_then(|p| p.current);
-        current.is_some_and(|(cue, seq)| {
-            seq != u64::MAX && self.slots.run(&cue).is_none_or(|run| run.seq != seq)
-        })
+        match g.playlist.as_ref().and_then(|p| p.current) {
+            Some((cue, seq)) => {
+                seq != u64::MAX && self.slots.run(&cue).is_none_or(|run| run.seq != seq)
+            }
+            // It waits for one that falls, to start it again.
+            None => {
+                let children = self.slots.children(group);
+                let again = |id: &CueId| self.slots.run(id).map(Run::turn) == Some(Turn::Again);
+                !children.iter().any(again)
+            }
+        }
     }
 
     /// Ends `group`'s run as paused by the loss of a device (`Slot::Lost`, its time frozen on
@@ -1497,7 +1688,7 @@ impl CueEngine {
         let follow = follow == Some(0);
         let seq = run.seq;
         let started_in = run.started_in;
-        let left = run.has_left();
+        let turn = run.turn();
         self.settle(group, at, cx);
         self.report(group, before, at, cx);
         if follow {
@@ -1506,9 +1697,7 @@ impl CueEngine {
         if let Some(by) = devamp_next {
             self.continue_after(by, at, cx);
         }
-        if !left {
-            self.child_action_done(group, seq, started_in, at, cx);
-        }
+        self.child_action_done(group, seq, started_in, turn, at, cx);
     }
 
     /// Ends groups whose action has no busy child left although no child told them (duplicate
@@ -1659,7 +1848,7 @@ impl CueEngine {
                 _ => false,
             };
             if advance {
-                self.playlist_next(*id, at, None, cx);
+                self.playlist_next(*id, at, Step::Over, cx);
                 // A child started: the result recorded during the pause no longer applies.
                 // None started (that was the last child): the group ends with it below.
                 if self.any_busy_child(*id)

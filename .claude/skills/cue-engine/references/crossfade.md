@@ -8,13 +8,19 @@
 - The *join* is `X` before the end of the run's action, never before its start nor before `not_before` (the call its end or `X` last changed in): what plays is never cut, what is left overlaps. No end known: no join, until a "next", a devamp or a length told.
 - At the join the child falls (Fall to Silence over what is left) and the next one starts. First and last included: it falls though nothing arrives.
 - A side that begins or ends inside the crossfade (`CrossfadeSide` start, end) is one step sent when it is due (`Blend::rise`, `fall`), since a sent one could not be taken back.
-- A group of known length (`Blend::ends`, from the same sums as below) has a join and no fades. Any other kind, and a group of unknown length, has none: it starts at the join before it and runs its full time.
+- A group's join is made only if it really ends then. When it is due, `join` asks `action_over`: what runs in it, by each run's own end, and what that still starts (`still_to_come`, `turn_of`, `chain_span`), nested groups too.
+  - Later than assumed: a new join, `X` before that end, looked at again then. Not known (a run in it paused, being stopped or with no end): no join, the next child starts at its real end. Over sooner: the next one starts there at the latest.
+  - One look per date and per edit of the show; no operation inside a group tells the playlist.
+- A group of known length (`Blend::ends`, at first from the same sums as below) has a join and no fades. Any other kind, and a group of unknown length, has none: it starts at the join before it and runs its full time.
 
 ## Who comes next
-- `playlist_next(ahead: Some(cue))` tries the join. `joins` refuses the child itself, a group of unknown length, and one that is leaving and began less than a quarter of a second ago (a short loop would only cut itself): then the playlist stays with the child ahead and goes on at its end, as without a crossfade.
+- `playlist_next(ahead: Some(cue))` tries the join. `joins` refuses the child itself and a group of unknown length: then the playlist stays with the child ahead and goes on at its end, as without a crossfade.
 - With a crossfade a child that would not play (disarmed, static problem, broken) is passed over at once, its pre-wait too, so a join leaves no gap (`arrives`). Without one it keeps its timing.
 - The run that is gone on from has *left* (`Blend::left`): the playlist no longer waits for it. Its end is fixed where it falls silent, whatever its voice tells later, and never carries the playlist on (`child_action_done` is not called). If its voice has more to play (`cut`) a `StopVoice` ends it there; its effects end with it, no tail.
-- A child that still leaves when its turn comes again is cut and started afresh. More than 8 leaving: the oldest is cut.
+- A child that still leaves when its turn comes again in the playlist's own course (`Step::Join`, `Over`) is not cut (`still_falls`): the child ahead stays at full level until that fall is over, then falls for what it has left.
+  - With nothing ahead (it failed or is over) the leaving one is marked (`Blend::again`, `Turn::Again`): its end starts it again. Stopped, it ends the list; moved on by hand meanwhile, the mark counts for nothing.
+  - A leaving one whose end nobody knows (paused by itself) is cut, so the wait always has an end.
+  - By hand (`Step::ByHand`) it is cut and started afresh at once. More than 8 leaving: the oldest is cut.
 
 ## By hand (`playlist_skip`, `leave`)
 - Next and previous: the current child goes down over `X`, or what it has left if less, from where it is; one still rising is held there first (Rise to Here on the same sample). One that falls already goes on falling. What cannot fall (a wait, a group, a pre-wait) stops at once.
@@ -34,4 +40,4 @@
 
 ## What is told
 - `CrossfadeChanged { cue, out }` and `is_crossfading_out`: only the child that falls, the last one too, never the one arriving, nor a group. No `out: false` as it ends: its state says that.
-- Tests: `tests/cue_engine/groups.rs` from "blended"; `cue_engine_prop.rs` `a_crossfading_playlist_runs_its_course` (against times worked out anew) and `crossfading_playlists_keep_the_rules`; heard: `engine/tests/control/timing.rs`.
+- Tests: `tests/cue_engine/groups.rs` from "blended"; `cue_engine_prop.rs` `a_crossfading_playlist_runs_its_course` (against times worked out anew, with moves inside a nested playlist) and `crossfading_playlists_keep_the_rules`; heard: `engine/tests/control/timing.rs`.

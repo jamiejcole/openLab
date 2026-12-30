@@ -5,6 +5,7 @@
 use crate::cue::{CueKind, GroupMode};
 use crate::model::{CueId, Workspace};
 
+use super::crossfade::Turn;
 use super::run::{BrokePaused, DevampWait, Exit, Lost, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::timers::Timer;
@@ -93,7 +94,7 @@ impl CueEngine {
                 return self.report(cue, before, cx.now, cx);
             }
         }
-        let gone_on = run.has_left();
+        let turn = run.turn();
         let silent = run.falls_until();
         run.phase = Phase::Done;
         run.voice = Voice::None;
@@ -125,9 +126,7 @@ impl CueEngine {
             (Some(_), None) => cx.warn(EngineWarning::DevampIgnored { cue }),
             _ => {}
         }
-        if !gone_on {
-            self.child_action_done(cue, seq, started_in, at, cx);
-        }
+        self.child_action_done(cue, seq, started_in, turn, at, cx);
     }
 
     /// The binary knows how long the run's action is: its end becomes a deadline. Ignored for a
@@ -288,7 +287,7 @@ impl CueEngine {
                 run.broken = Some(reason);
                 run.unplayed = unplayed;
                 run.voice = Voice::None;
-                let left = run.has_left();
+                let turn = run.turn();
                 run.drop_blend();
                 // Skipped before it played: it follows as of now (as a cue skipped for static
                 // problems does at its action start); one that broke while playing never does.
@@ -301,7 +300,7 @@ impl CueEngine {
                 // then (QLab 5.5.3) and its playlist hears of the failure on the resume: a
                 // running one halts there, as for a child that broke while playing. A stop or
                 // panic cancels it.
-                let playlist = !left
+                let playlist = turn != Turn::Nothing
                     && run.paused_at.is_some()
                     && in_playlist(self, cx.ws, cue, run.started_in);
                 if let (Some(paused), Phase::Action { start, .. }) = (run.paused_at, run.phase)
@@ -338,9 +337,7 @@ impl CueEngine {
                 }
                 // A playlist moves on past a child that broke (unless it halted, or has gone on
                 // already).
-                if !left {
-                    self.child_action_done(cue, seq, started_in, cx.now, cx);
-                }
+                self.child_action_done(cue, seq, started_in, turn, cx.now, cx);
             }
             Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => {
                 self.slots.insert(cue, Slot::Broken(reason));
@@ -439,7 +436,7 @@ impl CueEngine {
 /// which the run's end carries on (`follow_through`).
 fn in_runless_playlist(engine: &CueEngine, cue: CueId, ws: &Workspace) -> bool {
     let started_in = match engine.slots.get(&cue) {
-        Some(Slot::Active(run)) if !run.has_left() => run.started_in,
+        Some(Slot::Active(run)) if run.turn() != Turn::Nothing => run.started_in,
         _ => None,
     };
     engine.parent_of(ws, cue).is_some_and(|parent| {

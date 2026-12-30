@@ -9,6 +9,7 @@ use crate::cue::{Cue, CueKind, PlaylistCrossfade};
 use crate::fade_curve::{AudioDomain, CurveShape, FadeCueCurve, RampCurve};
 use crate::model::{CueId, Workspace};
 
+use super::group::{Came, Step};
 use super::operations::StopHow;
 use super::run::{Phase, Run, Slot, Voice};
 use super::time::SampleTime;
@@ -51,6 +52,19 @@ pub(super) struct Blend {
     pub left: bool,
     /// Its voice may have more to play there.
     pub cut: bool,
+    /// Left, and its turn has come again with nothing else playing: it starts again once it is over.
+    again: bool,
+}
+
+/// What the end of a run is to the playlist it started in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// The playlist has gone on without it.
+    Nothing,
+    /// The next child's turn.
+    Next,
+    /// Its own turn once more.
+    Again,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +88,7 @@ impl Blend {
             look_again: None,
             left: false,
             cut: false,
+            again: false,
         }
     }
 
@@ -113,6 +128,30 @@ impl Run {
     /// Its playlist has gone on without it.
     pub fn has_left(&self) -> bool {
         self.blend.as_ref().is_some_and(|b| b.left)
+    }
+
+    pub fn turn(&self) -> Turn {
+        match self.blend.as_deref() {
+            Some(Blend { again: true, .. }) => Turn::Again,
+            Some(Blend { left: true, .. }) => Turn::Nothing,
+            _ => Turn::Next,
+        }
+    }
+
+    /// The sample the next child of its playlist, whose crossfade is `overlap` long, starts on when
+    /// its own action (of a cue of `kind`) is over on `over`.
+    pub fn joins_on(&self, over: SampleTime, kind: &CueKind, overlap: SampleTime) -> SampleTime {
+        let join = match (self.phase, &self.blend) {
+            (Phase::PreWait { until }, _) if overlaps(kind) && !self.is_broken() => {
+                Some(over.saturating_sub(overlap).max(until))
+            }
+            // A group is looked at when its join is due as last worked out, not before.
+            (Phase::Action { start, .. }, Some(b)) if b.fades || b.ends.is_some() => {
+                b.join(start, Some(b.ends.map_or(over, |ends| ends.max(over))))
+            }
+            _ => None,
+        };
+        join.map_or(over, |join| join.min(over))
     }
 
     /// It falls, or has fallen, before its end.
@@ -353,8 +392,7 @@ impl CueEngine {
         false
     }
 
-    /// How long a run that falls may go without a known end before it comes back, and how long a cue
-    /// must have run before its playlist's own course cuts it to start it again.
+    /// How long a run that falls may go without a known end before it comes back.
     fn patience(&self) -> SampleTime {
         SampleTime::from(self.config.sample_rate().get() / 4)
     }
@@ -424,8 +462,16 @@ impl CueEngine {
 
     /// The end of `cue` is as near as its crossfade is long: it falls, and the next child starts. With
     /// none to start now it stays the one the playlist waits for, and its end is tried as without a
-    /// crossfade.
+    /// crossfade. If the next one still falls itself, `cue` stays as it is until that is over.
+    ///
+    /// A group is looked at here for when it is over, as what it plays may have been moved, paused or
+    /// stopped since: later than its join takes it to be, it has a later join; not known, none.
     fn join(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
+        let blend = self.slots.run(&cue).and_then(|run| run.blend.as_ref());
+        let over = match blend.is_some_and(|b| b.fades) {
+            true => None,
+            false => (self.cue_in(cx.ws, cue)).and_then(|model| self.action_over(model, 0, cx)),
+        };
         let Some(run) = self.slots.run_mut(&cue) else {
             return;
         };
@@ -433,19 +479,41 @@ impl CueEngine {
         let (Phase::Action { start, end }, Some(blend)) = (phase, run.blend.as_mut()) else {
             return;
         };
+        let fades = blend.fades;
+        if !fades {
+            blend.ends = over;
+        }
         let Some(ends) = end.or(blend.ends) else {
             return;
         };
+        if !fades && ends.saturating_sub(blend.frames) > at {
+            return;
+        }
         blend.joined = Some(ends);
-        let fades = blend.fades;
         let Some(group) = started_in else {
             return;
         };
-        if fades && let Some(settings) = self.crossfade_of(cx.ws, group) {
+        let said = cx.out.len();
+        let came = self.moves_on(group, cue, seq, at, cx);
+        if let Came::Falls(until) = came {
+            if let Some(blend) = self.slots.run_mut(&cue).and_then(|r| r.blend.as_mut()) {
+                blend.joined = None;
+                blend.not_before = until;
+            }
+            return;
+        }
+        let plays_on = |run: &Run| run.seq == seq && run.has_voice();
+        if fades
+            && self.slots.run(&cue).is_some_and(plays_on)
+            && let Some(settings) = self.crossfade_of(cx.ws, group)
+        {
+            // Told before what starts.
+            let started = cx.out.split_off(said);
             self.fall(cue, (at, ends.saturating_sub(at)), settings, cx);
             cx.out.push(Action::CrossfadeChanged { cue, out: true, at });
+            cx.out.extend(started);
         }
-        if !self.moves_on(group, cue, seq, at, cx) {
+        if came != Came::Child {
             return;
         }
         if let Some(run) = self.slots.run_mut(&cue)
@@ -464,7 +532,7 @@ impl CueEngine {
         self.cut_oldest(group, at, cx);
     }
 
-    /// The playlist `group` goes on from `cue` (run `seq`), which leaves. Whether another child plays.
+    /// The playlist `group` goes on from `cue` (run `seq`), which leaves if another child plays.
     fn moves_on(
         &mut self,
         group: CueId,
@@ -472,12 +540,15 @@ impl CueEngine {
         seq: u64,
         at: SampleTime,
         cx: &mut Ctx,
-    ) -> bool {
-        if matches!(self.slots.get(&group), Some(Slot::Active(_))) {
-            return self.is_current(group, cue, seq)
-                && self.playlist_next(group, at, Some(cue), cx);
+    ) -> Came {
+        let step = Step::Join(cue);
+        if self.busy(group) && self.is_current(group, cue, seq) {
+            self.playlist_next(group, at, step, cx)
+        } else if !self.busy(group) && !self.plays_in_show(group) {
+            self.follow_through(group, cue, at, step, cx)
+        } else {
+            Came::Nothing
         }
-        !self.plays_in_show(group) && self.follow_through(group, cue, at, true, cx)
     }
 
     /// The operator moves the playlist on from `cue`: it goes down over the crossfade from where it
@@ -565,13 +636,45 @@ impl CueEngine {
         children.into_iter().any(|id| self.is_leaving(id))
     }
 
-    /// Whether the child `next` of a playlist can start on `at`, where the one before it begins to
+    /// The child `next` of a playlist, whose turn comes on `at` in the playlist's own course, still
+    /// falls: the sample that is over on, and it can start again. None once it is, by hand, or if its
+    /// fall has no end by itself (it is paused): then it is cut ([`Self::cut_leaving`]).
+    pub(super) fn still_falls(
+        &mut self,
+        next: &Cue,
+        step: Step,
+        at: SampleTime,
+        cx: &Ctx,
+    ) -> Option<SampleTime> {
+        let run = self.slots.run(&next.id);
+        let run = run.filter(|run| run.has_left() && step != Step::ByHand)?;
+        let until = match run.stop_end.filter(|_| run.paused_at.is_none()) {
+            Some(end) => end,
+            None => self.action_over(next, 0, cx)?,
+        };
+        if until <= at {
+            return None;
+        }
+        if step == Step::Over
+            && let Some(blend) = self.slots.run_mut(&next.id).and_then(|r| r.blend.as_mut())
+        {
+            blend.again = true;
+        }
+        Some(until)
+    }
+
+    /// `cue`, about to start, is cut if it still falls.
+    pub(super) fn cut_leaving(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
+        if self.is_leaving(cue) {
+            self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
+        }
+    }
+
+    /// Whether the child `next` of a playlist can start where the one before it, `ahead`, begins to
     /// fall, and not only at that one's end: not that one itself, nor a group whose length nobody
-    /// knows, nor one that is leaving and has hardly begun, or a short list would only cut itself.
-    pub(super) fn joins(&self, next: &Cue, ahead: CueId, at: SampleTime, cx: &Ctx) -> bool {
-        let hardly = |run: &Run| run.has_left() && at.saturating_sub(run.started) < self.patience();
+    /// knows.
+    pub(super) fn joins(&self, next: &Cue, ahead: CueId, cx: &Ctx) -> bool {
         next.id != ahead
-            && !self.slots.run(&next.id).is_some_and(hardly)
             && (!matches!(next.kind, CueKind::Group { .. })
                 || self.action_length_of(next, cx).is_some())
     }

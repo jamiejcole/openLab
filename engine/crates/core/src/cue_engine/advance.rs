@@ -96,7 +96,7 @@ impl CueEngine {
             if run.group.is_some() {
                 return self.resolve_group(cue, Exit::Completed, at, cx);
             }
-            let left = run.has_left();
+            let (left, turn) = (run.has_left(), run.turn());
             // Silent by now, its effects with it: what more its voice would play is cut.
             let falls = run.is_falling();
             let cut = left && run.blend.as_ref().is_some_and(|b| b.cut);
@@ -167,9 +167,7 @@ impl CueEngine {
             if let Some(rest) = halt {
                 self.halt_playlist(cue, seq, started_in, rest.map(|r| at.saturating_add(r)), cx);
             }
-            if !left {
-                self.child_action_done(cue, seq, started_in, at, cx);
-            }
+            self.child_action_done(cue, seq, started_in, turn, at, cx);
         }
     }
 
