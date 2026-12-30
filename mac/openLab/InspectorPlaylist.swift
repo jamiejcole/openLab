@@ -213,7 +213,7 @@ final class PlaylistPanel: NSObject, NSTextFieldDelegate {
     }
 
     static let labelWidth: CGFloat = 112
-    static let sideWidth: CGFloat = 320
+    static let sideWidth: CGFloat = 336
 
     private static func path(_ side: FadeCurveView) -> WritableKeyPath<PlaylistCrossfade, PlaylistCrossfade.Side> {
         side.rising ? \.fadeIn : \.fadeOut

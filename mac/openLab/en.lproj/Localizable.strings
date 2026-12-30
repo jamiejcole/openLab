@@ -472,7 +472,7 @@
 "inspector.groupShuffle" = "Shuffle playlist";
 "playlist.crossfade" = "Crossfade cues";
 "playlist.crossfade.time" = "Crossfade time";
-"playlist.crossfade.reset" = "Restore Default";
+"playlist.crossfade.reset" = "Reset Fades";
 "playlist.crossfade.out" = "Outgoing cue";
 "playlist.crossfade.in" = "Incoming cue";
 "playlist.crossfade.out.length" = "Outgoing, %@ s";

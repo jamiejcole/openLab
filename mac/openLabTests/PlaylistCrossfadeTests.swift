@@ -236,6 +236,8 @@ final class PlaylistCrossfadeTests: XCTestCase {
 
         await wc.requestShowMode(true)
         await assertEventually { self.wc.isShowMode }
+        wc.setVisible(.inspector, true)  // Show Mode puts it away; the footer's button brings it back
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
         let locked = live + [panel.onCheck, vc.groupLoopCheck, vc.groupShuffleCheck]
         XCTAssertTrue(locked.allSatisfy { !$0.isEnabled }, "Show Mode: read, not changed")
         XCTAssertEqual(panel.timeField.stringValue, CueTime.precise(2))

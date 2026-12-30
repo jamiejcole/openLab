@@ -370,7 +370,7 @@
                       "curve": "linear"
                     },
                     "slices": [],
-                    "last_slice_play_count": 0,
+                    "last_slice_play_count": 1,
                     "levels": {
                       "master_db": 0.0,
                       "outputs": [
@@ -447,7 +447,7 @@
                       "curve": "linear"
                     },
                     "slices": [],
-                    "last_slice_play_count": 0,
+                    "last_slice_play_count": 1,
                     "levels": {
                       "master_db": 0.0,
                       "outputs": [
@@ -524,7 +524,7 @@
                       "curve": "linear"
                     },
                     "slices": [],
-                    "last_slice_play_count": 0,
+                    "last_slice_play_count": 1,
                     "levels": {
                       "master_db": 0.0,
                       "outputs": [
@@ -642,7 +642,7 @@
                       "curve": "linear"
                     },
                     "slices": [],
-                    "last_slice_play_count": 0,
+                    "last_slice_play_count": 1,
                     "levels": {
                       "master_db": 0.0,
                       "outputs": [
@@ -719,7 +719,7 @@
                       "curve": "linear"
                     },
                     "slices": [],
-                    "last_slice_play_count": 0,
+                    "last_slice_play_count": 1,
                     "levels": {
                       "master_db": 0.0,
                       "outputs": [
