@@ -250,10 +250,11 @@ final class InspectorDurationTests: XCTestCase {
     }
 
     func testOtherCuesHaveNoDurationToType() async {
-        for id in [DurationEditingTests.load, CueListHarness.group] {
+        // A Group reads its length there, the Load cue zero.
+        for (id, shown) in [(DurationEditingTests.load, "00:00.000"), (CueListHarness.group, "00:02.000")] {
             vc.setSelection([id])
             XCTAssertFalse(vc.durationField.isEnabled, "\(id)")
-            XCTAssertEqual(vc.durationField.stringValue, "00:00.000", "\(id): zero time, off, as the list reads it")
+            XCTAssertEqual(vc.durationField.stringValue, shown, "\(id): off, as the list reads it")
         }
         // Reached anyway (a stale field): refused with a message, nothing sent.
         vc.setSelection([CueListHarness.intro])

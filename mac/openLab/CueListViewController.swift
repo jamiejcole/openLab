@@ -2968,7 +2968,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A group reads its shown length, or how far it is into it; past it, or with none, nothing counts.
         if node.cue.kindType == "group" {
             guard let length = store.shownTimes[node.id]?.length else { return nil }
-            if let stand = loadedStand(node), stand.length != nil { return remaining ? length - stand.at : stand.at }
+            // An unknown or empty one stays at zero; loaded past the length, it reads the point.
+            if length > 0, let stand = loadedStand(node) {
+                return remaining && stand.length != nil ? length - stand.at : stand.at
+            }
             guard let p = store.shownProgress(node.id), let left = p.remaining else { return length }
             return remaining ? left : p.elapsed
         }
@@ -3018,6 +3021,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let at = stand.time > 0 ? stand.time : fromFile
         guard at > 0 else { return nil }
         guard let length = restingDuration(node), length > 0 else { return (at, nil) }
+        // A looping group can be loaded past its one pass: that is a point with no bar.
+        if node.cue.kindType == "group", at > length { return (at, nil) }
         return (min(at, length), length)
     }
 

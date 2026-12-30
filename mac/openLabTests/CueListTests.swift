@@ -8469,35 +8469,35 @@ final class CueListDrawingTests: XCTestCase {
         )
     }
 
-    /// Flow (#761): a looping pre-show group running past an hour in a list squeezed to its least width shows
+    /// Flow (#761): a looping pre-show cue running past an hour in a list squeezed to its least width shows
     /// its whole running time; the columns widen once when the shown time reaches an hour, not on the ticks
     /// before it nor after, and narrow again after a stop.
-    func testAGroupLoopingPastAnHourShowsItsWholeTimeAtTheLeastWidth() async throws {
-        let rig = try await timingRig(loopingGroup: true)
+    func testACueLoopingPastAnHourShowsItsWholeTimeAtTheLeastWidth() async throws {
+        let rig = try await timingRig(loopsForever: true)
         let (h, window, duration) = try await leastList(rig)
         let narrow = try duration().width
         // Load to a time just under the hour (the running time counts from there), then GO.
-        guard case .success = await rig.store.transport(.load(cue: loopGroup, at: 3590)) else {
+        guard case .success = await rig.store.transport(.load(cue: ten, at: 3590)) else {
             return XCTFail("load")
         }
-        await assertEventually { rig.store.cueStates[self.loopGroup]?.state == .loaded }
+        await assertEventually { rig.store.cueStates[self.ten]?.state == .loaded }
         guard case .success = await rig.store.go(list: TestSnapshots.mainList) else { return XCTFail("go") }
         try await rig.advance(0.5)
-        await assertEventually { (rig.store.progress[self.loopGroup]?.elapsed ?? 0) >= 3590 }
-        XCTAssertNil(rig.store.progress[loopGroup]?.remaining, "a looping group has no end")
+        await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 3590 }
+        XCTAssertNil(rig.store.progress[ten]?.remaining, "a looping cue has no end")
         window.layoutIfNeeded()
         try await rig.advance(5)
-        await assertEventually { (rig.store.progress[self.loopGroup]?.elapsed ?? 0) >= 3595 }
+        await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 3595 }
         window.layoutIfNeeded()
         // The tick is handed to the list again by hand: a layout the app already ran on its own would
         // otherwise hide a tick that asks for one.
-        h.vc.handle(.progress([loopGroup]))
+        h.vc.handle(.progress([ten]))
         XCTAssertFalse(h.vc.view.needsLayout, "a tick below the hour lays nothing out")
         XCTAssertEqual(try duration().width, narrow, "and leaves the column alone")
         try await rig.advance(10)
-        await assertEventually { (rig.store.progress[self.loopGroup]?.elapsed ?? 0) >= 3600 }
+        await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 3600 }
         window.layoutIfNeeded()
-        let cell = try XCTUnwrap(h.cell("duration", loopGroup))
+        let cell = try XCTUnwrap(h.cell("duration", ten))
         let shown = cell.label.stringValue
         XCTAssertTrue(shown.hasPrefix("1:"), "the running time is past an hour: \(shown)")
         let wide = try duration().width
@@ -8505,16 +8505,16 @@ final class CueListDrawingTests: XCTestCase {
             cell.label.attributedStringValue.size().width, wide - 4, "\(shown) is drawn whole at \(wide) pt")
         XCTAssertGreaterThan(wide, narrow, "the column widened for it")
         try await rig.advance(5)
-        await assertEventually { (rig.store.progress[self.loopGroup]?.elapsed ?? 0) >= 3605 }
+        await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 3605 }
         window.layoutIfNeeded()
-        h.vc.handle(.progress([loopGroup]))
+        h.vc.handle(.progress([ten]))
         XCTAssertFalse(h.vc.view.needsLayout, "later ticks lay nothing out")
         XCTAssertEqual(try duration().width, wide, "and the column stays wide")
-        guard case .success = await rig.store.transport(.stop(cue: loopGroup, fadeOut: nil)) else {
+        guard case .success = await rig.store.transport(.stop(cue: ten, fadeOut: nil)) else {
             return XCTFail("stop")
         }
         try await rig.advance(1)
-        await assertEventually { self.rig(rig, isStopped: self.loopGroup) }
+        await assertEventually { self.rig(rig, isStopped: self.ten) }
         window.layoutIfNeeded()
         XCTAssertEqual(try duration().width, narrow, "narrow again once nothing shown needs the hour")
     }
@@ -9827,10 +9827,15 @@ extension PlayheadFlowTests {
             made.append(try XCTUnwrap(added, "\(kind)"))
         }
         await assertEventually { made.allSatisfy { self.wc.cueList.node($0) != nil } }
-        for id in made.prefix(2) {
+        let added = await wc.editor.add(.wait, after: [])
+        let child = try XCTUnwrap(added)
+        await assertEventually { self.wc.cueList.node(child) != nil }
+        for id in made.prefix(2) + [child] {
             let set = await wc.editor.setDuration(of: id, text: "10")
             XCTAssertTrue(set)
         }
+        await wc.editor.move([child], to: made[2], at: 0)
+        await assertEventually("the Group is as long as its Wait") { self.store.shownTimes[made[2]]?.length == 10 }
         // A Fade with a target and a level to fade, so it is not broken.
         let fade = made[1]
         await wc.editor.setProperty(.target(cues[0]), of: [fade])
