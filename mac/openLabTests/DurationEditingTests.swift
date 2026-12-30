@@ -743,7 +743,8 @@ final class CueListDurationTests: XCTestCase {
 @MainActor
 final class GroupLengthFlowTests: XCTestCase {
     /// The cues of `mac/TestShows/GroupLengths` (tones A 10 s, B 5 s, C 5 s): a start first, an enter, a
-    /// timeline, a playlist and a random group of A and B, an empty group, and a playlist of A, B and C.
+    /// timeline, a playlist and a random group of A and B, an empty group, a playlist of A, B and C, and a
+    /// timeline of one 1 s wait.
     private static func id(_ n: Int) -> ModelID { ModelID(String(format: "00001055-0000-4000-8000-%012d", n)) }
     private let startFirst = id(10)
     private let enter = id(20)
@@ -752,6 +753,7 @@ final class GroupLengthFlowTests: XCTestCase {
     private let random = id(50)
     private let empty = id(60)
     private let three = id(70)
+    private let (interval, hold) = (id(80), id(81))
     private let (a, b, c) = (id(71), id(72), id(73))
 
     private var rig: Rig!
@@ -888,17 +890,17 @@ final class GroupLengthFlowTests: XCTestCase {
         try await set(Self.id(32), .armed(false))
         try await set(Self.id(42), .armed(false))
         await shows([timeline: "00:10.00", playlist: "00:10.00"], "duration", "a playlist drops a disarmed child")
-        _ = try await add(.memo, 80, to: playlist, at: 2)
-        try await set(Self.id(80), .preWait(2))
-        let hold = try await add(.wait, 81, to: playlist, at: 3, ["duration": .double(4)])
-        await shows([playlist: "00:16.00", hold: "00:04.00"], "duration", "a memo's pre-wait and a wait")
+        _ = try await add(.memo, 90, to: playlist, at: 2)
+        try await set(Self.id(90), .preWait(2))
+        let added = try await add(.wait, 91, to: playlist, at: 3, ["duration": .double(4)])
+        await shows([playlist: "00:16.00", added: "00:04.00"], "duration", "a memo's pre-wait and a wait")
         // An inner group counts its own length, in the group above too.
         try await send(.reparentCue(playlist, list: list, parent: timeline, index: 0))
         await shows([timeline: "00:16.00", playlist: "00:16.00"], "duration", "a group inside")
         // A Mic with no duration has no known end: a playlist with one reads zero, a timeline ignores it.
-        _ = try await add(.mic, 82, to: playlist, at: 0)
+        _ = try await add(.mic, 92, to: playlist, at: 0)
         await shows([playlist: "00:00.00", timeline: "00:10.00"], "duration", "an unknown child")
-        try await send(.removeCue(Self.id(82)))
+        try await send(.removeCue(Self.id(92)))
         try await send(.reparentCue(startFirst, list: list, parent: three, index: 3))
         await shows([three: "00:00.00", startFirst: ""], "duration", "a start first group inside a playlist")
     }
@@ -996,7 +998,7 @@ final class GroupLengthFlowTests: XCTestCase {
         try await set(playlist, .groupMode(type: "playlist", loop: true, shuffle: false))
         try await set(Self.id(32), .kindFields(["infinite_loop": .bool(true)]))
         await shows([playlist: "00:15.00", timeline: "00:10.00"])
-        _ = try await add(.mic, 82, to: three, at: 3)
+        _ = try await add(.mic, 92, to: three, at: 3)
         await shows([three: "00:00.00"])
         for group in [playlist, timeline, three, startFirst, enter, random] { await transport(.start(cue: group)) }
         try await rig.advance(4)
@@ -1142,11 +1144,12 @@ final class GroupLengthFlowTests: XCTestCase {
         let column = try XCTUnwrap(outline.tableColumns.first { $0.identifier.rawValue == "duration" })
         window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
         window.layoutIfNeeded()
-        _ = try await add(.wait, 83, to: empty, at: 0, ["duration": .double(3700)])
-        await shows([empty: "1:01:40.00"], "duration", "over an hour")
+        try await set(hold, .duration(3700))
+        await shows([interval: "1:01:40.00"], "duration", "over an hour")
         window.layoutIfNeeded()
-        let label = try XCTUnwrap(cell(empty)?.label)
-        cell(empty)?.layoutSubtreeIfNeeded()
+        outline.scrollRowToVisible(outline.row(forItem: wc.cueList.node(interval)))
+        let label = try XCTUnwrap(cell(interval)?.label)
+        cell(interval)?.layoutSubtreeIfNeeded()
         XCTAssertGreaterThanOrEqual(label.frame.width, label.intrinsicContentSize.width - 0.5, "not cut")
         XCTAssertGreaterThanOrEqual(column.width, wc.cueList.widestTimeWidth())
 

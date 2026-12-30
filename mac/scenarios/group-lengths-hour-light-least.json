@@ -1,0 +1,24 @@
+{
+  "about": "A group's length over an hour at the least window with the sidebar, light: the time columns widen and nothing is cut, with a playlist running beside it.",
+  "show": "GroupLengths",
+  "media": {"media/a.wav": 10, "media/b.wav": 5, "media/c.wav": 5},
+  "window": {"width": 1200, "height": 800},
+  "appearance": "light",
+  "steps": [
+    {"select": "8"},
+    {"key": "right"},
+    {"select": "8.1"},
+    {"tab": "basics"},
+    {"type": "inspector-duration", "text": "1:01:40"},
+    {"select": "7"},
+    {"key": "right"},
+    {"resize": [800, 500]},
+    {"click": "toggle-sidebar"},
+    {"select": "7"},
+    {"shot": "over-an-hour-least"},
+    {"key": "space"},
+    {"advance": 6},
+    {"select": "7"},
+    {"shot": "running-least"}
+  ]
+}
