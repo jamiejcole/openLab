@@ -144,17 +144,20 @@ final class FadeCurveView: NSView {
         guard span == nil || shape.kind.hasPoints else { return }
         chosenEnd = nil
         var points = shape.points
+        let taken: Int
         if let near = points.indices.min(by: { distance(points[$0], location) < distance(points[$1], location) }),
             distance(points[near], location) <= Self.grab
         {
-            chosen = near
+            taken = near
         } else {
             guard let added = FadeCurveSpec.adding(point(at: location), to: points) else { return }
             points = added.points
-            chosen = added.index
+            taken = added.index
         }
-        dragging = chosen
+        // A new point is in the curve before it is told as chosen: who hears of it asks where it is.
+        dragging = taken
         shape.points = points
+        chosen = taken
         onEdit?(points, .began)
     }
 

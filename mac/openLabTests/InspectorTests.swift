@@ -439,7 +439,8 @@ final class InspectorTests: XCTestCase {
             XCTAssertFalse(vc.groupModeAbout.stringValue.isEmpty)
             XCTAssertFalse(vc.groupModeAbout.isHidden)
             let playlist = mode == "playlist"
-            XCTAssertEqual(hasPlaylistTab, playlist, "only a playlist has its tab (\(mode))")
+            // The tab comes and goes with the engine's answer.
+            await assertEventually("only a playlist has its tab (\(mode))") { self.hasPlaylistTab == playlist }
             XCTAssertEqual(vc.tabView.selectedTabViewItem?.identifier as? String, shown, "the tab shown stays")
         }
     }

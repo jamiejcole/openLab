@@ -12,6 +12,8 @@
     {"choose": "playlist-crossfade-out", "item": "Custom"},
     {"click": "playlist-crossfade-graph", "at": [0.4, 0.4]},
     {"shot": "point-chosen"},
+    {"focus": "inspector-window"},
+    {"focus": "workspace"},
     {"click": "mode-switch", "at": [0.75, 0.5]},
     {"focus": "inspector-window"},
     {"shot": "show-mode"}

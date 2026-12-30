@@ -255,6 +255,29 @@ final class PlaylistCrossfadeTests: XCTestCase {
         XCTAssertEqual(crossfade(house), held)
     }
 
+    /// A point put on one curve while a point of the other is chosen: only the new one is chosen, its place is
+    /// what the boxes show, and Delete takes it alone.
+    func testAPointAddedToTheOtherCurveIsTheOnlyOneChosen() async throws {
+        await select([house])
+        panel.onCheck.performClick(nil)
+        try choose(panel.outPopup, loc("fade.shape.custom"))
+        try choose(panel.inPopup, loc("fade.shape.linear"))
+        await assertEventually { self.crossfade(self.house).fadeIn.shape.type == "linear" }
+        try drag(from: place(0.3, 0.7))
+        XCTAssertTrue(panel.graph.chosen === panel.graph.fall)
+        try drag(from: place(0.2, 0.2))
+        XCTAssertNil(panel.graph.fall.chosenPlace, "the yellow point is let go")
+        XCTAssertTrue(panel.graph.chosen === panel.graph.rise)
+        XCTAssertTrue(panel.graph.fall.isDotted)
+        XCTAssertFalse(panel.graph.rise.isDotted)
+        XCTAssertEqual(try XCTUnwrap(CueTime.parse(panel.pointTimeField.stringValue)), 0.6, accuracy: 0.03)
+        await assertEventually { self.crossfade(self.house).fadeIn.shape.points.count == 1 }
+        XCTAssertEqual(crossfade(house).fadeOut.shape.points.count, 1)
+        XCTAssertTrue(panel.graph.rise.removeChosen())
+        await assertEventually { self.crossfade(self.house).fadeIn.shape.points.isEmpty }
+        XCTAssertEqual(crossfade(house).fadeOut.shape.points.count, 1)
+    }
+
     /// The same flow's last part: two playlists chosen show what differs as mixed, and a change sets that part
     /// alone on both.
     func testThePlaylistTabEditsSeveralShowsWhatDiffersAndChangesItAlone() async throws {

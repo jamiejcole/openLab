@@ -18,6 +18,8 @@
     {"select": "1.1"},
     {"shot": "crossfading-row-selected"},
     {"select": "1"},
+    {"click": "toggle-sidebar"},
+    {"shot": "crossfading-sidebar"},
     {"click": "transport-pause"},
     {"advance": 0.5},
     {"shot": "paused"},

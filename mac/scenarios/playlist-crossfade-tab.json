@@ -16,7 +16,7 @@
     {"drag": "playlist-crossfade-graph", "from": [0.4, 0.4], "to": [0.35, 0.2]},
     {"shot": "custom-point-chosen"},
     {"choose": "playlist-crossfade-in", "item": "Straight lines"},
-    {"drag": "playlist-crossfade-graph", "from": [0.012, 0.96], "to": [0.2, 0.96]},
+    {"drag": "playlist-crossfade-graph", "from": [0.006, 0.974], "to": [0.2, 0.96]},
     {"shot": "end-moved"},
     {"resize": [800, 500]},
     {"shot": "least-window"},
