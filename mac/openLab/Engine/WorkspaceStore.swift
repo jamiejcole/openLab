@@ -52,6 +52,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var cueStates: [ModelID: CueRunState] = [:]
     /// The cues that have ended and still sound: their effects ring on (AUD-16). None of them runs.
     @Published private(set) var tailing: Set<ModelID> = []
+    /// The cues falling in their playlist's crossfade; told with a cue's state, whose next one ends it.
+    @Published private(set) var crossfadingOut: Set<ModelID> = []
     /// Where a cue stood when it last ended, until it starts again. The engine says that its effects ring on a
     /// moment after it says that it ended, and the Duration cell keeps the time while they do.
     private(set) var tailStands: [ModelID: ProgressItem] = [:]
@@ -336,6 +338,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         let live = Set(cueStates.filter { $0.value.state.isActive }.keys).union(previewing).union(tailing)
         let ticking = Set(progress.keys).union(previews.keys)
         tailing = []
+        crossfadingOut = []
         tailStands = [:]
         let waiting = Set(waits.keys)
         cueStates = cueStates.filter { !$0.value.state.isActive }
@@ -1243,6 +1246,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             s.cueStates.map { ($0.cue, CueRunState(state: $0.state, reason: $0.reason)) }, uniquingKeysWith: { $1 })
         // Where a cue already ringing stood is not in a snapshot: its row shows its duration, tinted.
         tailing = Set(s.cueStates.filter { $0.tailing == true }.map(\.cue))
+        crossfadingOut = Set(s.cueStates.filter { $0.crossfade == "out" }.map(\.cue))
         tailStands = tailStands.filter { !(cueStates[$0.key].map { Self.keepsProgress($0.state) } ?? false) }
         problems = Dictionary(s.problems.map { ($0.cue, $0.problems) }, uniquingKeysWith: { $1 })
         groupWarnings = Set(s.groupWarnings)
@@ -1452,13 +1456,18 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var goMoved = false
         for change in changes {
             switch change {
-            case .cueState(let cue, let state, let reason, let rings, _):
+            case .cueState(let cue, let state, let reason, let rings, let crossfade):
                 cueStates[cue] = CueRunState(state: state, reason: reason)
                 cues.insert(cue)
                 if rings == true {
                     tailing.insert(cue)
                 } else {
                     tailing.remove(cue)
+                }
+                if crossfade == "out" {
+                    crossfadingOut.insert(cue)
+                } else if crossfadingOut.contains(cue) {
+                    crossfadingOut.remove(cue)
                 }
                 if Self.keepsProgress(state) { tailStands[cue] = nil }
                 // A paused or stopping cue keeps its (frozen or elapsed) progress: the engine still

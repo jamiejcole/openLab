@@ -36,6 +36,10 @@ struct CueStateStyle: Equatable {
     static let tailing = CueStateStyle(
         icon: .stateTailing, labelKey: "cue.state.tailing", tint: MarkColour.caution)
 
+    /// A playlist's child on its way out while the next one comes up: two lines that cross.
+    static let crossfading = CueStateStyle(
+        icon: .stateCrossfading, labelKey: "cue.state.crossfading", tint: MarkColour.caution)
+
     /// Why a cue is broken, for the tooltip: a run-time reason, else its static problems, else a
     /// group's warning about a descendant.
     /// Problems read as the Warnings list words them, fields filled in (`label` names ids).
@@ -153,13 +157,20 @@ extension WorkspaceStore {
         return state == .idle || state == .loaded
     }
 
+    /// The cue plays on its way out of its playlist's crossfade. Paused or stopped there, it says that instead.
+    func isCrossfadingOut(_ id: ModelID) -> Bool {
+        guard crossfadingOut.contains(id) else { return false }
+        return [.running, .fading, .postWaiting].contains(displayState(id).state)
+    }
+
     /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds. Grey while the
     /// link to the show computer is down: the state is the last one heard of, not the cue's now.
     func stateMark(_ id: ModelID) -> (style: CueStateStyle, state: WireCueState, detail: String?) {
         let (state, detail) = displayState(id)
         let own = auditioning.contains(id) && !previewing.contains(id)
         var style: CueStateStyle =
-            isRingingOut(id) ? .tailing : own ? .auditioning(state) : .style(for: state)
+            isRingingOut(id)
+            ? .tailing : own ? .auditioning(state) : isCrossfadingOut(id) ? .crossfading : .style(for: state)
         if isLinkDown, state != .broken { style.tint = .secondaryLabelColor }
         return (style, state, detail)
     }

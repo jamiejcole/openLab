@@ -419,13 +419,16 @@ final class InspectorTests: XCTestCase {
         XCTAssertNil(InspectorViewController.shownTab(chosen: "io", wanted: []))
     }
 
-    /// Group, Mode tab: one choice per mode with a line saying what it does; loop and shuffle only for a playlist.
+    /// Group, Mode tab: one choice per mode with a line saying what it does; the Playlist tab, with loop and
+    /// shuffle, only for a playlist.
     func testGroupModeTabShowsOneChoiceForEachModeWithALineAboutItAndPlaylistOptionsOnlyForAPlaylist() async {
         vc.setSelection([Self.group])
         XCTAssertEqual(
             vc.groupModeRadios.map(\.title), InspectorViewController.groupModes.map { loc("inspector.groupMode.\($0)") }
         )
         XCTAssertEqual(Set(vc.groupModeRadios.map(\.title)).count, 5, "five different names")
+        vc.tabView.selectTabViewItem(withIdentifier: "mode")
+        let shown = "mode"
         for (n, mode) in InspectorViewController.groupModes.enumerated() {
             vc.groupModeRadios[n].performClick(nil)
             await assertEventually("\(mode) is chosen") {
@@ -436,10 +439,12 @@ final class InspectorTests: XCTestCase {
             XCTAssertFalse(vc.groupModeAbout.stringValue.isEmpty)
             XCTAssertFalse(vc.groupModeAbout.isHidden)
             let playlist = mode == "playlist"
-            XCTAssertEqual(vc.groupLoopCheck.isHidden, !playlist, "loop is shown only for a playlist (\(mode))")
-            XCTAssertEqual(vc.groupShuffleCheck.isHidden, !playlist, "shuffle is shown only for a playlist (\(mode))")
+            XCTAssertEqual(hasPlaylistTab, playlist, "only a playlist has its tab (\(mode))")
+            XCTAssertEqual(vc.tabView.selectedTabViewItem?.identifier as? String, shown, "the tab shown stays")
         }
     }
+
+    private var hasPlaylistTab: Bool { vc.tabView.tabViewItems.contains { $0.identifier as? String == "playlist" } }
 
     func testEachGroupModeSendsItsCommand() async {
         vc.setSelection([Self.group])
@@ -466,10 +471,9 @@ final class InspectorTests: XCTestCase {
 
     func testLoopAndShuffleOnlyForPlaylistAndSendWholeMode() async {
         vc.setSelection([Self.group])
-        XCTAssertTrue(vc.groupLoopCheck.isHidden, "a timeline has no loop or shuffle")
-        XCTAssertTrue(vc.groupShuffleCheck.isHidden)
+        XCTAssertFalse(hasPlaylistTab, "a timeline has no loop or shuffle")
         vc.groupModeRadios[1].performClick(nil)
-        await assertEventually { !self.vc.groupLoopCheck.isHidden && !self.vc.groupShuffleCheck.isHidden }
+        await assertEventually { self.hasPlaylistTab }
         toggle(vc.groupLoopCheck, true)
         await assertEventually { self.commands.count == 2 }
         XCTAssertEqual(commands.last, groupMode(#"{"type":"playlist","loop":true,"shuffle":false}"#))
@@ -477,8 +481,12 @@ final class InspectorTests: XCTestCase {
         await assertEventually { self.commands.count == 3 }
         XCTAssertEqual(commands.last, groupMode(#"{"type":"playlist","loop":true,"shuffle":true}"#))
         vc.groupModeRadios[0].performClick(nil)
-        await assertEventually { self.vc.groupLoopCheck.isHidden }
+        await assertEventually { !self.hasPlaylistTab }
+        // A playlist once more, it starts with neither.
+        vc.groupModeRadios[1].performClick(nil)
+        await assertEventually { self.hasPlaylistTab }
         XCTAssertEqual(vc.groupLoopCheck.state, .off)
+        XCTAssertEqual(vc.groupShuffleCheck.state, .off)
     }
 
     func testGroupControlsFollowAModelChangeFromElsewhere() async throws {

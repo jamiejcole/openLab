@@ -297,6 +297,7 @@ final class MainWindowTests: XCTestCase {
         let approved: [Icon: String] = [
             .stateRunning: "state-running", .statePaused: "state-paused", .stateLoaded: "state-loaded",
             .stateBroken: "state-broken", .stateStopping: "state-stopping", .stateTailing: "state-tailing",
+            .stateCrossfading: "state-crossfading",
             .flagged: "flagged", .flaggedInside: "flagged-inside", .warningMarker: "warning-marker",
             .outputOverridden: "output-overridden", .preview: "preview", .continueAuto: "continue-auto",
             .continueFollow: "continue-follow", .transportReset: "transport-reset", .transportPause: "transport-pause",
@@ -311,7 +312,7 @@ final class MainWindowTests: XCTestCase {
             .fieldReveal: "field-reveal",
             .inspectorPopOut: "inspector-pop-out", .inspectorPopIn: "inspector-pop-in",
         ]
-        XCTAssertEqual(approved.count, 35)
+        XCTAssertEqual(approved.count, 36)
         for (icon, name) in approved {
             XCTAssertEqual(icon.drawing, name, "\(icon)")
             XCTAssertNil(icon.symbol, "\(icon) keeps a symbol")
@@ -1822,7 +1823,9 @@ final class InspectorWindowFrameTests: XCTestCase {
             }
             for other in kids.dropFirst(n + 1) {
                 let over = kid.frame.intersection(other.frame)
-                if over.width > 0.5, over.height > 0.5, !(kid is NSScrollView), !(other is NSScrollView) {
+                // The two sides of a crossfade's graph share it.
+                let layered = view is CrossfadeGraphView
+                if over.width > 0.5, over.height > 0.5, !(kid is NSScrollView), !(other is NSScrollView), !layered {
                     found.append("\(type(of: kid)) \(kid.frame) overlaps \(type(of: other)) \(other.frame)")
                 }
             }

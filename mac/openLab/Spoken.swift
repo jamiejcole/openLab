@@ -66,6 +66,7 @@ extension CueListViewController {
         if !asTile, isPlayheadRow(node.id) { first.append(loc("spoken.standingBy")) }
         if isHeldBack(cue) { first.append(loc("spoken.heldBack")) }
         if store.isRingingOut(node.id) { first.append(loc("spoken.ringing")) }
+        if store.isCrossfadingOut(node.id) { first.append(loc("spoken.crossfading")) }
         if store.auditioning.contains(node.id) { first.append(loc("spoken.auditioning")) }
         switch RowPattern.of(cue) {
         case .disarmed: first.append(loc("spoken.disarmed"))

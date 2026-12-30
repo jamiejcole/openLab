@@ -440,7 +440,7 @@
 "paste.property.fadeCurve" = "Curve shape";
 "paste.property.fadeMode" = "Absolute or relative";
 "paste.property.fadeStopTarget" = "Stop target when done";
-"paste.property.groupMode" = "Mode, loop and shuffle";
+"paste.property.groupMode" = "Mode, loop, shuffle and crossfade";
 "paste.property.loadTime" = "Time to load to";
 "paste.property.devampMode" = "What it leaves";
 "paste.property.devampStartNext" = "Start next cue";
@@ -450,6 +450,7 @@
 "inspector.tab.basics" = "Basics";
 "inspector.tab.triggers" = "Triggers";
 "inspector.tab.mode" = "Mode";
+"inspector.tab.playlist" = "Playlist";
 "inspector.tab.loadTime" = "Load Time";
 "inspector.loadTime" = "Load target to time";
 "inspector.tab.newTarget" = "New Target";
@@ -460,7 +461,7 @@
 "inspector.groupMode.timeline" = "Timeline";
 "inspector.groupMode.timeline.about" = "Every child cue starts together, each after its own pre-wait, so the group plays as a timeline.";
 "inspector.groupMode.playlist" = "Playlist";
-"inspector.groupMode.playlist.about" = "One child cue plays at a time, in order. Loop and shuffle decide what happens after the last one.";
+"inspector.groupMode.playlist.about" = "One child cue plays at a time, in order. Loop, shuffle and crossfade are on the Playlist tab.";
 "inspector.groupMode.start_first_and_enter" = "Start first and enter";
 "inspector.groupMode.start_first_and_enter.about" = "Starts the first child cue and moves the playhead inside the group, so the next GO runs the second child.";
 "inspector.groupMode.start_first_and_go_to_next" = "Start first";
@@ -469,6 +470,19 @@
 "inspector.groupMode.start_random.about" = "Starts one child cue picked at random, then puts the playhead on the cue after the group.";
 "inspector.groupLoop" = "Loop playlist";
 "inspector.groupShuffle" = "Shuffle playlist";
+"playlist.crossfade" = "Crossfade cues";
+"playlist.crossfade.time" = "Crossfade time";
+"playlist.crossfade.reset" = "Restore Default";
+"playlist.crossfade.out" = "Outgoing cue";
+"playlist.crossfade.in" = "Incoming cue";
+"playlist.crossfade.out.length" = "Outgoing, %@ s";
+"playlist.crossfade.in.length" = "Incoming, %@ s";
+"playlist.crossfade.point.time" = "Point at";
+"playlist.crossfade.point.time.label" = "Time of the chosen point";
+"playlist.crossfade.point.level" = "level";
+"playlist.crossfade.point.level.label" = "Level of the chosen point";
+"playlist.crossfade.percent" = "%@%%";
+"playlist.crossfade.invalid.level" = "The level is a percentage from 0 to 100.";
 "inspector.wallClock" = "Time of day:";
 "inspector.wallClock.enabled" = "Time-of-day trigger on";
 "inspector.wallClock.time" = "Time of day (hours, minutes, seconds)";
@@ -2655,6 +2669,7 @@
 
 /* Audio effects: the tab, the window of one effect, a Fade cue's tab */
 "cue.state.tailing" = "Ringing on";
+"cue.state.crossfading" = "Crossfading out";
 "paste.category.audioEffects" = "Audio effects";
 "paste.property.audioEffects" = "Effects with their settings";
 "paste.category.videoEffects" = "Video effects";
@@ -2890,6 +2905,7 @@
 "spoken.standingBy" = "standing by";
 "spoken.heldBack" = "output switched off";
 "spoken.ringing" = "ringing on";
+"spoken.crossfading" = "crossfading out";
 "spoken.auditioning" = "auditioning";
 "spoken.disarmed" = "disarmed";
 "spoken.skipped" = "disarmed and skipped";

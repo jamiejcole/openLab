@@ -1,0 +1,26 @@
+{
+  "about": "A playlist's own tab: the crossfade off (time, menus and reset grey, no graph), on, with a custom curve's point chosen (its time and level at the foot of the column, the other curve dotted), one end moved in time; then the least window with the sidebar either way.",
+  "show": "Playlist",
+  "media": {"media/a.wav": 10, "media/b.wav": 10, "media/c.wav": 10, "media/short.wav": 1},
+  "window": {"width": 1400, "height": 900},
+  "steps": [
+    {"select": "1"},
+    {"tab": "playlist"},
+    {"shot": "off"},
+    {"click": "playlist-crossfade"},
+    {"shot": "on"},
+    {"type": "playlist-crossfade-time", "text": "2"},
+    {"open_menu": "playlist-crossfade-out"},
+    {"shot": "curve-menu"},
+    {"choose": "playlist-crossfade-out", "item": "Custom"},
+    {"drag": "playlist-crossfade-graph", "from": [0.4, 0.4], "to": [0.35, 0.2]},
+    {"shot": "custom-point-chosen"},
+    {"choose": "playlist-crossfade-in", "item": "Straight lines"},
+    {"drag": "playlist-crossfade-graph", "from": [0.012, 0.96], "to": [0.2, 0.96]},
+    {"shot": "end-moved"},
+    {"resize": [800, 500]},
+    {"shot": "least-window"},
+    {"click": "toggle-sidebar"},
+    {"shot": "least-window-other-sidebar"}
+  ]
+}

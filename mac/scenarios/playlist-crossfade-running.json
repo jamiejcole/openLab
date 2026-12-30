@@ -1,0 +1,26 @@
+{
+  "about": "A playlist in its crossfade: the leaving child has the crossing mark, the arriving one plays; the same with the leaving row selected; paused, all three show paused. The second playlist's short child is broken.",
+  "show": "Playlist",
+  "media": {"media/a.wav": 10, "media/b.wav": 10, "media/c.wav": 10, "media/short.wav": 1},
+  "window": {"width": 1400, "height": 900},
+  "steps": [
+    {"select": "1"},
+    {"tab": "playlist"},
+    {"click": "playlist-crossfade"},
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 5},
+    {"shot": "before-the-join"},
+    {"advance": 3.5},
+    {"select": "3"},
+    {"shot": "crossfading"},
+    {"select": "1.1"},
+    {"shot": "crossfading-row-selected"},
+    {"select": "1"},
+    {"click": "transport-pause"},
+    {"advance": 0.5},
+    {"shot": "paused"},
+    {"resize": [800, 500]},
+    {"shot": "paused-least-window"}
+  ]
+}

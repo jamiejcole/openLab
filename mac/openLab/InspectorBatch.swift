@@ -17,8 +17,9 @@ extension InspectorViewController {
     ]
 
     /// The tabs shown for several selected cues of `kinds`. `allSound`: every one of them has sound,
-    /// which gives Video cues the Levels tab Audio cues have.
-    static func batchTabs(forKinds kinds: Set<String>, allSound: Bool = false) -> [String] {
+    /// which gives Video cues the Levels tab Audio cues have. `allPlaylists`: every one is a playlist, which
+    /// gives them its tab.
+    static func batchTabs(forKinds kinds: Set<String>, allSound: Bool = false, allPlaylists: Bool = false) -> [String] {
         let common = ["basics", "triggers"]
         // Audio and Video cues share the play count, even mixed.
         let loops = kinds.isSubset(of: timeLoopsKinds)
@@ -28,6 +29,7 @@ extension InspectorViewController {
             common.contains($0) || own.contains($0) || $0 == "timeLoops"
         }
         if let i = ids.firstIndex(of: "timeLoops") { ids[i] = "timeLoopsBatch" }
+        if allPlaylists { ids.append("playlist") }
         return kind == "video" && allSound ? ids + ["levels"] : ids
     }
 
@@ -104,7 +106,9 @@ extension InspectorViewController {
         // An empty field that is off draws like one that is on (AppKit dims only its text): it is dimmed whole.
         for f in batchDimmed { f.alphaValue = f.isEnabled ? 1 : Self.offAlpha }
         let allSound = cues.allSatisfy { $0.sounds(store.mediaDurations[$0.id]) }
-        syncTabs(Self.batchTabs(forKinds: kinds, allSound: allSound), kind: kind ?? "batch")
+        let allPlaylists = cues.allSatisfy(\.isPlaylist)
+        syncTabs(
+            Self.batchTabs(forKinds: kinds, allSound: allSound, allPlaylists: allPlaylists), kind: kind ?? "batch")
         showChoice(colourPopup, Self.colourItems, cues.map { $0.raw["color"]?.stringValue ?? "none" })
         let seconds = cues.map { $0.raw["second_color"]?.stringValue ?? "none" }
         showChoice(secondColourPopup, Self.colourItems, seconds)
@@ -136,7 +140,9 @@ extension InspectorViewController {
         showTicks(armedCheck, cues.map { $0.raw["armed"] != .bool(false) })
         if let first = cues.first {
             switch kind {
-            case "group": renderBatchMode(cues, first: first)
+            case "group":
+                showGroupModes(cues.map { $0.raw["kind"]?["mode"]?["type"]?.stringValue ?? "timeline" })
+                renderPlaylist(cues)
             case "devamp": renderBatchDevamp(cues, first: first)
             case "audio": renderBatchAudio(cues, first: first, model: model)
             case "video": renderBatchVideo(cues, first: first, model: model, allSound: allSound)
@@ -188,18 +194,6 @@ extension InspectorViewController {
         for v in [chooseButton, clearTargetButton, jumpTargetButton, revealTargetButton, targetNote] as [NSView] {
             v.isHidden = true
         }
-    }
-
-    private func renderBatchMode(_ cues: [Cue], first: Cue) {
-        renderMode(first)
-        let modes = cues.map { $0.raw["kind"]?["mode"] }
-        let types = modes.map { $0?["type"]?.stringValue ?? "timeline" }
-        showGroupModes(types)
-        let playlists = types.allSatisfy { $0 == "playlist" }
-        groupLoopCheck.isEnabled = playlists
-        groupShuffleCheck.isEnabled = playlists
-        showTicks(groupLoopCheck, modes.map { playlists && $0?["loop"] == .bool(true) })
-        showTicks(groupShuffleCheck, modes.map { playlists && $0?["shuffle"] == .bool(true) })
     }
 
     private func renderBatchDevamp(_ cues: [Cue], first: Cue) {
