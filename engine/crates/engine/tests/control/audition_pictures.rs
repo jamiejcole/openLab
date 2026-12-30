@@ -266,7 +266,11 @@ impl Rig {
             CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => stage.is_some(),
             _ => false,
         };
-        let ahead = cues.iter().filter(shown).count().min(4);
+        let children = cues.iter().flat_map(|c| match &c.kind {
+            CueKind::Group { children, .. } => children.as_slice(),
+            _ => &[],
+        });
+        let ahead = cues.iter().chain(children).filter(shown).count().min(4);
         let (ws, mut c) = show_of(cues, video);
         c.clock = HandClock::epoch(&[&show.clock, &trial.clock]);
         c.stage_host = Some(show.config());
@@ -2466,4 +2470,62 @@ fn every_stage_host_is_told_while_a_show_runs() {
     r.written();
     assert_eq!(r.show.told_show_on(), [true, false]);
     assert_eq!(r.trial.told_show_on(), [true, true, false]);
+}
+
+/// An auditioned playlist crosses its pictures in the windows as the show does on its stages: from
+/// before the first play, both ways; the show's stage host is told nothing of it.
+#[test]
+fn an_auditioned_playlist_crosses_its_pictures_in_the_window() {
+    let children = vec![plain_film(10), plain_film(11)];
+    let crossfade = openlab_core::PlaylistCrossfade {
+        on: true,
+        duration: 0.5,
+        ..Default::default()
+    };
+    let kind = CueKind::Group {
+        crossfade: Box::new(crossfade),
+        mode: openlab_core::GroupMode::Playlist {
+            loop_: false,
+            shuffle: false,
+        },
+        children,
+    };
+    let mut r = Rig::window(vec![cue(1, kind)]);
+    r.audition_in_window(1);
+    r.s.run(u64::from(RATE));
+    r.written();
+    let crosses = |m: &ToStage| matches!(m, ToStage::Cross { .. });
+    assert!(!r.show.sent().iter().any(crosses));
+    let sent = r.trial.sent();
+    let plays = r.trial.plays();
+    assert_eq!(plays.len(), 2, "{plays:?}");
+    for (n, &(picture, at)) in plays.iter().enumerate() {
+        let of_it: Vec<&ToStage> = (sent.iter())
+            .filter(|m| match m {
+                ToStage::Cross { picture: p, .. } | ToStage::Play { picture: p, .. } => {
+                    *p == picture
+                }
+                _ => false,
+            })
+            .collect();
+        let ToStage::Cross {
+            at: from,
+            rise,
+            fall,
+            ..
+        } = of_it[0]
+        else {
+            panic!("{of_it:?}")
+        };
+        assert_eq!((*from, rise.value(at), fall.value(at)), (at, 0.0, 1.0));
+        assert!((rise.value(at + 2000) - 0.5).abs() < 1e-6);
+        let Some(ToStage::Cross { fall, .. }) = of_it.iter().rev().find(|m| crosses(m)) else {
+            panic!("{of_it:?}")
+        };
+        // Down over the second half of its second, the last one too.
+        if n == 0 {
+            assert!((fall.value(at + 6000) - 0.5).abs() < 1e-6);
+            assert_eq!(fall.value(at + 8000), 0.0);
+        }
+    }
 }

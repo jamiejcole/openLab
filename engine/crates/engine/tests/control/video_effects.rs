@@ -156,16 +156,18 @@ fn fade(n: u128, to: f64, seconds: f64) -> Cue {
     c
 }
 
-/// A movie (`m4a`: its sound is real) or a still, as its name says, once its file is not gated.
+/// A movie (`m4a`: its sound is real, 1 s; `mp4`: 4 s) or a still, as its name says, once its file is
+/// not gated.
 pub(crate) fn probe(path: &Path) -> Result<ProbeReport, openlab_audio::MediaError> {
     gated_open(path);
-    if path.extension().is_some_and(|e| e == "m4a") {
+    let named = |name: &str| path.extension().is_some_and(|e| e == name);
+    if named("m4a") || named("mp4") {
         return Ok(ProbeReport::Video {
             codec: VideoCodec::H264,
             width: 64,
             height: 64,
             fps: 25.0,
-            duration: 1.0,
+            duration: if named("mp4") { 4.0 } else { 1.0 },
         });
     }
     Ok(ProbeReport::Still {
@@ -296,7 +298,7 @@ impl Rig {
     }
 
     /// The stage host crashes, and the next is up.
-    fn crash(&mut self) {
+    pub(crate) fn crash(&mut self) {
         let before = self.hellos();
         self.s.control_mut().hang_stage_host();
         let gate = self.gate.clone();
@@ -333,7 +335,7 @@ impl Rig {
     }
 
     /// Every message written to the stage host that is up, `hello` first.
-    fn sent(&mut self) -> Vec<ToStage> {
+    pub(crate) fn sent(&mut self) -> Vec<ToStage> {
         self.markers += 1;
         let picture = (1 << 52) + self.markers;
         self.s

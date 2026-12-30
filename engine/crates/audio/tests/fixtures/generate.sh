@@ -33,4 +33,7 @@ silence="aevalsrc='if(lt(n,132300),0,0.5*sin(2*PI*440*(n-132300)/44100))|if(lt(n
 ffmpeg -v error -y -f lavfi -i "$silence" -c:a flac silence-lead.flac
 # Each sample says which frame it is (frame n is (n + 1) / 32768), 2 s at 8 kHz, lossless.
 ffmpeg -v error -y -f lavfi -i "aevalsrc='(n+1)/32768':s=8000:d=2" -sample_fmt s16p -c:a alac ramp.m4a
+# Half of full scale throughout, 4 s at 8 kHz, lossless: what is heard of it is the gain. (The one here
+# is macOS's: afconvert -f m4af -d alac, of a WAV of the same samples.)
+ffmpeg -v error -y -f lavfi -i "aevalsrc='0.5':s=8000:d=4" -sample_fmt s16p -c:a alac level-4s.m4a
 rm -f "$tmp" "$src"

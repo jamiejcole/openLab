@@ -11,15 +11,17 @@
 //! (NFR-20, NFR-21, NFR-22).
 
 use crate::show::*;
+use crate::video_effects::{Rig, stage_id, text_cue};
 use openlab_audio::RAMP_TOLERANCE;
 use openlab_core::protocol::WireWarning;
 use openlab_core::protocol::{
     ClientMessage, Outcome, RuntimeChange, ServerMessage, TransportAction, WireCrossfade,
     WireCueState,
 };
+use openlab_core::stage_link::ToStage;
 use openlab_core::{
     Command, ContinueMode, Cue, CueKind, CueProblem, CueProperty, CueState, FadeCurve, FadeLevels,
-    FadeSpec, GroupMode, PlaylistCrossfade, SecondTrigger,
+    FadeSpec, GroupMode, PictureParam, PictureRamp, PlaylistCrossfade, SecondTrigger,
 };
 use openlab_engine::control::MAX_WAIT;
 use openlab_engine::control::MIN_STALL_WAIT;
@@ -1567,4 +1569,425 @@ fn load_to_time_into_a_crossfade() {
     hears(&s, 0, at..at + SEC, |_| 0.0);
     hears(&s, 1, at..at + SEC, |_| 0.1);
     assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// Cue `n`: a movie of 4 s and a constant level, on output `out`.
+fn film(n: u128, out: u32) -> Cue {
+    let sound = include_bytes!("../../../audio/tests/fixtures/level-4s.m4a");
+    let path = file("mp4", sound);
+    let mut film = crate::video_effects::video_cue(n, &path, serde_json::json!([]));
+    let CueKind::Audio { levels, .. } = audio(n, &path, out).kind else {
+        panic!("another kind")
+    };
+    *film.kind.levels_mut().unwrap() = *levels;
+    film
+}
+
+/// Cue `n`: a still, so many seconds of it if any.
+fn still(n: u128, seconds: Option<f64>) -> Cue {
+    let kind = serde_json::json!({
+        "type": "video", "media": file("png", b"x"), "stage": stage_id(),
+        "duration": seconds,
+    });
+    cue(n, serde_json::from_value(kind).unwrap())
+}
+
+/// Cue 1 ([`blended`]) of `children`, which crossfade over 1 s, "next" its second trigger, and
+/// cue 2, with a stage host that writes down what it is sent.
+fn pictures(children: Vec<Cue>, second: Cue) -> Rig {
+    let mut playlist = blended(false, false, children);
+    playlist.second_trigger = SecondTrigger::PlayNext;
+    crossfade_mut(&mut playlist).duration = 1.0;
+    let mut rig = Rig::new(vec![playlist, second], true);
+    rig.s.settle_media();
+    rig.s.run(4 * BLOCK);
+    rig
+}
+
+/// One picture as the lines sent of it have it (docs/protocol.md): the stretches it plays, and
+/// each `cross` by its sample.
+#[derive(Default)]
+struct Drawn {
+    file: String,
+    text: bool,
+    played: Vec<std::ops::Range<u64>>,
+    crosses: Vec<(u64, PictureRamp, PictureRamp)>,
+}
+
+impl Drawn {
+    /// Every picture that played, in the order they were loaded.
+    fn all(sent: &[ToStage]) -> Vec<Self> {
+        let mut all: std::collections::BTreeMap<u64, Self> = Default::default();
+        let end = |of: &mut Self, at: u64| {
+            if let Some(last) = of.played.last_mut() {
+                last.end = last.end.min(at);
+            }
+        };
+        for m in sent {
+            match m {
+                ToStage::Load {
+                    picture,
+                    file,
+                    text,
+                    ..
+                } => {
+                    let new = Self {
+                        file: file.clone(),
+                        text: text.is_some(),
+                        ..Self::default()
+                    };
+                    all.insert(*picture, new);
+                }
+                ToStage::Play { picture, at, .. } => {
+                    let of = all.get_mut(picture).unwrap();
+                    end(of, *at);
+                    of.played.push(*at..u64::MAX);
+                }
+                ToStage::Pause { picture, at, .. } => end(all.get_mut(picture).unwrap(), *at),
+                ToStage::Stop {
+                    picture, at, fade, ..
+                } => end(all.get_mut(picture).unwrap(), at + fade),
+                ToStage::Cross {
+                    picture,
+                    at,
+                    rise,
+                    fall,
+                } => {
+                    let of = all.get_mut(picture).unwrap();
+                    of.crosses.retain(|c| c.0 < *at);
+                    of.crosses.push((*at, (**rise).clone(), (**fall).clone()));
+                }
+                _ => {}
+            }
+        }
+        all.retain(|_, d| !d.played.is_empty());
+        all.into_values().collect()
+    }
+
+    /// What the crossfade leaves of it on sample `t`.
+    fn left(&self, t: u64) -> f64 {
+        let due = self.crosses.iter().rev().find(|c| c.0 <= t);
+        (due.or(self.crosses.first())).map_or(1.0, |(_, rise, fall)| rise.value(t) * fall.value(t))
+    }
+
+    fn plays(&self, t: u64) -> bool {
+        self.played.iter().any(|p| p.contains(&t))
+    }
+}
+
+/// A `cross` of each picture goes before its first `play` on every stage host.
+#[track_caller]
+fn none_plays_uncrossed(sent: &[ToStage]) {
+    let mut crossed = Vec::new();
+    for m in sent {
+        match m {
+            ToStage::Cross { picture, .. } => crossed.push(*picture),
+            ToStage::Play { picture, at, .. } => {
+                assert!(
+                    crossed.contains(picture),
+                    "picture {picture} played on {at}"
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whatever moves a movie of a crossfading playlist, its picture is left what its sound is, on every
+/// sample.
+#[test]
+fn a_movies_picture_and_its_sound_cross_together() {
+    type Act = fn(&mut Rig);
+    let seek = |rig: &mut Rig, n, position| {
+        rig.s.transport(TransportAction::Seek {
+            cue: id(n),
+            position,
+        });
+    };
+    // Each done so long after GO; A plays to 4 s, B from 3 s.
+    let ways: [(&str, Vec<(f64, Act)>); 8] = [
+        ("left alone", vec![]),
+        (
+            "next, and again in the rise",
+            vec![
+                (1.5, |r| {
+                    start(&mut r.s, 1);
+                }),
+                (1.8, |r| {
+                    start(&mut r.s, 1);
+                }),
+            ],
+        ),
+        (
+            "paused in the crossfade",
+            vec![
+                (3.4, |r| {
+                    r.s.transport(TransportAction::Pause { cue: id(1) });
+                }),
+                (5.0, |r| {
+                    r.s.transport(TransportAction::Resume { cue: id(1) });
+                }),
+            ],
+        ),
+        (
+            "paused and resumed at once",
+            vec![(3.4, |r| {
+                r.s.transport(TransportAction::Pause { cue: id(1) });
+                r.s.transport(TransportAction::Resume { cue: id(1) });
+            })],
+        ),
+        ("the rising one moved in time", vec![(3.4, |_| ())]),
+        ("the falling one moved back", vec![(3.4, |_| ())]),
+        ("the last one moved back as it falls", vec![(9.4, |_| ())]),
+        (
+            "the crossfade switched off",
+            vec![(3.4, |r| {
+                let value = PlaylistCrossfade::default();
+                set(&mut r.s, 1, CueProperty::Crossfade { value });
+            })],
+        ),
+    ];
+    for (way, acts) in ways {
+        let films = vec![film(10, 0), film(11, 1), film(12, 0)];
+        let outs: Vec<(String, usize)> = (films.iter().zip([0, 1, 0]))
+            .map(|(c, out)| match &c.kind {
+                CueKind::Video { media: Some(m), .. } => (m.as_str().to_owned(), out),
+                _ => panic!("no movie"),
+            })
+            .collect();
+        let mut rig = pictures(films, text_cue(2, Default::default()));
+        let at = go(&mut rig.s);
+        let mut done = Vec::new();
+        for (after, act) in acts {
+            until(&mut rig.s, at + (after * SEC as f64) as u64);
+            done.push(rig.s.now());
+            act(&mut rig);
+            match way {
+                "the rising one moved in time" => seek(&mut rig, 11, 2.0),
+                "the falling one moved back" => seek(&mut rig, 10, 1.0),
+                "the last one moved back as it falls" => seek(&mut rig, 12, 1.0),
+                _ => {}
+            }
+        }
+        until(&mut rig.s, at + 14 * SEC);
+        let sent = rig.sent();
+        // Switched off, what starts from then on has none.
+        if way != "the crossfade switched off" {
+            none_plays_uncrossed(&sent);
+        }
+        let drawn = Drawn::all(&sent);
+        let heard = [rig.s.channel(0), rig.s.channel(1)];
+        let mut moved = 0;
+        for t in at..at + 13 * SEC {
+            // Past the declicks of what was done.
+            if done.iter().any(|d| (*d..d + SEC / 50).contains(&t)) {
+                continue;
+            }
+            for (out, heard) in heard.iter().enumerate() {
+                let seen: f64 = (drawn.iter())
+                    .filter(|d| d.plays(t) && outs.contains(&(d.file.clone(), out)))
+                    .map(|d| 0.5 * d.left(t))
+                    .sum();
+                let heard = f64::from(heard[t as usize]);
+                moved += u32::from(seen > 0.01 && seen < 0.49);
+                assert!(
+                    (heard - seen).abs() < 2e-3,
+                    "{way}: output {out}, {} s in: heard {heard}, seen {seen}",
+                    secs(t - at)
+                );
+            }
+        }
+        assert!(moved > 2 * RATE, "{way}: {moved}");
+    }
+}
+
+/// Pictures without a sound cross on the same samples a sound would, held by a pause; a Fade cue of
+/// the opacity goes on beside it, and a new stage host has all of it before it draws. Without a
+/// crossfade no `cross` is sent.
+#[test]
+fn silent_pictures_cross_as_sounds_do() {
+    let mut fade = crate::live_levels::master_fade(2, 11, 2 * SEC, 0.0);
+    if let CueKind::Fade {
+        geometry, levels, ..
+    } = &mut fade.kind
+    {
+        levels.master_db = None;
+        (geometry.fade_opacity, geometry.opacity) = (true, 0.5);
+    }
+    let children = || {
+        vec![
+            still(10, Some(4.0)),
+            still(11, None),
+            text_cue(12, Default::default()),
+        ]
+    };
+    let mut rig = pictures(children(), fade.clone());
+    let at = go(&mut rig.s);
+    // A falls for its end, and B rises.
+    until(&mut rig.s, at + 3 * SEC + SEC / 2);
+    let paused = rig.s.now();
+    rig.s.transport(TransportAction::Pause { cue: id(1) });
+    until(&mut rig.s, paused + 5 * SEC);
+    let resumed = rig.s.now();
+    rig.s.transport(TransportAction::Resume { cue: id(1) });
+    until(&mut rig.s, resumed + SEC / 4);
+    start(&mut rig.s, 2);
+    until(&mut rig.s, resumed + 6 * SEC);
+    // Nothing ends B: "next" does.
+    let next = start(&mut rig.s, 1);
+    until(&mut rig.s, next + SEC / 2);
+    let sent = rig.sent();
+    none_plays_uncrossed(&sent);
+    let [a, b, c] = &Drawn::all(&sent)[..] else {
+        panic!("{sent:#?}")
+    };
+    assert!(c.text);
+    let by = resumed - paused;
+    // The time a paused run has come to on sample `t`.
+    let own = |t: u64| match t {
+        _ if t < paused => t,
+        _ if t < resumed => paused,
+        _ => t - by,
+    };
+    #[track_caller]
+    fn near(got: f64, want: f64, t: u64) {
+        assert!((got - want).abs() < 1e-3, "on {t}: {got}, not {want}");
+    }
+    for t in at..next + 2 * SEC {
+        let whole = s_curve(own(t), at, SEC) * (1.0 - s_curve(own(t), at + 3 * SEC, SEC));
+        near(a.left(t), whole, t);
+        let falls = 1.0 - s_curve(t, next, SEC);
+        near(b.left(t), s_curve(own(t), at + 3 * SEC, SEC) * falls, t);
+        near(c.left(t), s_curve(t, next, SEC), t);
+    }
+    assert_eq!(a.played.last().unwrap().end, at + 4 * SEC + by);
+    let opacity = |sent: &[ToStage]| {
+        sent.iter().any(|m| {
+            matches!(m, ToStage::Ramp { param: PictureParam::Opacity, ramp, .. } if ramp.to == 0.5)
+        })
+    };
+    assert!(opacity(&sent));
+
+    // The next stage host is told where both are before it plays them, and takes it from there.
+    rig.crash();
+    let sent = rig.sent();
+    none_plays_uncrossed(&sent);
+    assert!(opacity(&sent));
+    let [b, c] = &Drawn::all(&sent)[..] else {
+        panic!("{sent:#?}")
+    };
+    for t in rig.s.now()..next + 2 * SEC {
+        near(b.left(t), 1.0 - s_curve(t, next, SEC), t);
+        near(c.left(t), s_curve(t, next, SEC), t);
+    }
+    until(&mut rig.s, next + SEC + 2 * BLOCK);
+    let sent = rig.sent();
+    assert_eq!(Drawn::all(&sent)[0].played.last().unwrap().end, next + SEC);
+
+    let mut rig = pictures(children(), fade);
+    let value = PlaylistCrossfade::default();
+    set(&mut rig.s, 1, CueProperty::Crossfade { value });
+    let at = go(&mut rig.s);
+    until(&mut rig.s, at + 5 * SEC);
+    let sent = rig.sent();
+    assert_eq!(Drawn::all(&sent).len(), 2);
+    assert!(!sent.iter().any(|m| matches!(m, ToStage::Cross { .. })));
+}
+
+/// However close to a join a playlist is paused, and however soon it is resumed, each picture is left
+/// what the time it has played says: held where it is held, going on where it goes on.
+#[test]
+fn a_pause_near_a_join_holds_the_crossfade_of_a_silent_picture_with_it() {
+    // The join is dated inside a block: a start before it is due can be paused.
+    let whole = 4 * SEC + 24;
+    for (before, sounds) in (0..12).map(|n| (n / 2, n % 2 == 1)) {
+        for held in [0, BLOCK, SEC] {
+            // A sound that arrives as it is paused holds what is paused with it on its own start.
+            let arrives = if sounds {
+                film(11, 0)
+            } else {
+                still(11, Some(secs(whole)))
+            };
+            let children = vec![still(10, Some(secs(whole))), arrives];
+            let mut rig = pictures(children, text_cue(2, Default::default()));
+            let at = go(&mut rig.s);
+            rig.s.run_until(at + 3 * SEC + BLOCK - before * BLOCK / 2);
+            let pause = rig.s.now();
+            rig.s.transport(TransportAction::Pause { cue: id(1) });
+            rig.s.run(held);
+            rig.s.transport(TransportAction::Resume { cue: id(1) });
+            until(&mut rig.s, at + 9 * SEC);
+            for (n, d) in Drawn::all(&rig.sent()).iter().enumerate() {
+                // The movie is 4 s to the sample.
+                let whole = if sounds && n == 1 { 4 * SEC } else { whole };
+                let mut own = 0;
+                for t in d.played[0].start..at + 9 * SEC {
+                    let want = s_curve(own, 0, SEC) * (1.0 - s_curve(own, whole - SEC, SEC));
+                    assert!(
+                        own > whole || (d.left(t) - want).abs() < 1e-3,
+                        "paused on {pause} for {held} ({sounds}), picture {n} on {t}: {}, not {want}",
+                        d.left(t)
+                    );
+                    own += u64::from(d.plays(t));
+                }
+            }
+        }
+    }
+}
+
+/// Pause All as an edit gives another cue a new sound holds a crossfading picture on the sample that
+/// sound starts on, later than the pause's own, and its crossfade with it; resumed at once or later.
+#[test]
+fn a_crossfade_is_held_on_the_sample_its_picture_is() {
+    // The new sound comes 0.1 s after the edit, 12.5 blocks.
+    for (blocks, held) in (20..32).map(|n| (n / 2, n % 2 * SEC)) {
+        let mut rig = pictures(vec![still(10, None)], film(2, 0));
+        start(&mut rig.s, 2);
+        let at = go(&mut rig.s);
+        until(&mut rig.s, at + SEC / 2);
+        let fields = serde_json::json!({ "slices": [{ "time": 3.0, "play_count": 0 }] });
+        let value = fields.as_object().cloned().unwrap();
+        set(&mut rig.s, 2, CueProperty::KindFields { value });
+        rig.s.run(blocks * BLOCK);
+        rig.s.transport(TransportAction::PauseAll);
+        rig.s.run(held);
+        rig.s.transport(TransportAction::ResumeAll);
+        until(&mut rig.s, at + 3 * SEC);
+        let still = |d: &&Drawn| !d.crosses.is_empty();
+        let drawn = Drawn::all(&rig.sent());
+        let d = drawn.iter().find(still).unwrap();
+        let mut own = 0;
+        for t in at..at + 3 * SEC {
+            let (left, want) = (d.left(t), s_curve(own, 0, SEC));
+            assert!(
+                (left - want).abs() < 1e-3,
+                "paused {blocks} blocks after for {held}, on {t}: {left}, not {want}"
+            );
+            own += u64::from(d.plays(t));
+        }
+    }
+}
+
+/// A picture whose file is still being read as its cue starts comes up where the clock is, and is
+/// told so before it plays.
+#[test]
+fn a_picture_held_by_its_file_joins_the_rise() {
+    let mut rig = pictures(vec![still(10, None)], text_cue(2, Default::default()));
+    let path = file("png", b"y");
+    gate(&path);
+    let value = Some(openlab_core::MediaRef::new(path.to_str().unwrap()));
+    set(&mut rig.s, 10, CueProperty::Media { value });
+    let at = go(&mut rig.s);
+    rig.s.run_unsettled(SEC / 2);
+    release(&path);
+    rig.s.settle_media();
+    rig.s.run(4 * BLOCK);
+    let sent = rig.sent();
+    none_plays_uncrossed(&sent);
+    let [a] = &Drawn::all(&sent)[..] else {
+        panic!("{sent:#?}")
+    };
+    let first = a.played[0].start;
+    assert!(first >= at + SEC / 2, "{first}");
+    assert!((a.left(first) - s_curve(first, at, SEC)).abs() < 1e-6);
 }
