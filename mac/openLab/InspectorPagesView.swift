@@ -18,7 +18,9 @@ final class InspectorPagesView: NSTabView {
     /// AppKit's own swap of the page shown.
     override func replaceSubview(_ old: NSView, with new: NSView) {
         guard old !== new, old.superview === self else { return super.replaceSubview(old, with: new) }
-        if new.superview === self { bringBack(new) } else { addSubview(new) }
+        if new.superview !== self { addSubview(new) }
+        // A page new to the window too: a stack view is made with no frame of its own to follow the tab by.
+        bringBack(new)
         hide(old)
     }
 
