@@ -185,7 +185,7 @@ extension AppController {
         let cues = store.changes.sink { [weak self, weak store] change in
             switch change {
             case .reset, .runtime: break
-            case .model, .progress, .waits, .notices: return
+            case .model, .progress, .waits, .shownTimes, .notices: return
             }
             MainActor.assumeIsolated {
                 guard let self, let store, self.shows[id] != nil else { return }

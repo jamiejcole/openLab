@@ -30,6 +30,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let numberField = NSTextField()
     let nameField = NSTextField()
     let preWaitField = NSTextField()
+    /// Basics' number and time boxes: a time up to 99:59:59.999 is whole in one.
+    static let timeBoxWidth: CGFloat = 100
     let postWaitField = NSTextField()
     let targetField = TargetField()
     /// A Fade or Reset cue's target type: its cue, or an output patch (CT-10, CT-15).
@@ -568,7 +570,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Number and Duration share a row, as do the two waits, so the five fields fit the inspector's
         // 240 pt height: stacked singly they overflowed and the top rows overlapped (#445).
         for f in [numberField, preWaitField, postWaitField, durationField] {
-            f.widthAnchor.constraint(equalToConstant: 80).isActive = true
+            f.widthAnchor.constraint(equalToConstant: Self.timeBoxWidth).isActive = true
         }
         loadTimeField.widthAnchor.constraint(equalToConstant: 130).isActive = true
         newTargetField.widthAnchor.constraint(equalToConstant: 80).isActive = true
@@ -836,6 +838,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             case .progress(let ids):
                 MainActor.assumeIsolated {
                     if let self, let id = self.cue?.id, ids.contains(id) { self.updateTimeLoopsProgress() }
+                }
+            case .shownTimes(let ids):
+                MainActor.assumeIsolated {
+                    if let self, self.editCues.contains(where: { ids.contains($0.id) }) { self.render() }
                 }
             case .waits, .notices: break
             }
@@ -1412,7 +1418,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         endBatchControls()
         for f in InspectorField.allCases where force.contains(f) || !isEditing(f) {
             let text = InspectorEdit.display(
-                f, cue: cue, model: model, media: store.mediaDurations[cue.id], find: store.targetByID)
+                f, cue: cue, model: model, media: store.mediaDurations[cue.id], find: store.targetByID,
+                times: store.shownTimes[cue.id])
             if f == .notes {
                 notesView.show(text: text, runs: cue.raw["notes_runs"]?.arrayValue ?? [])
             } else if let tf = field(f) {
@@ -1450,7 +1457,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         continuePopup.isEnabled = !isLocked && cue.cartPosition == nil
         // Auto-follow takes its post-wait from the action's end (core: not used), so it is not editable.
         // Nor is a cart's cue's: nothing follows it.
-        postWaitField.isEnabled = mode != "auto_follow" && cue.cartPosition == nil
+        // A playlist child's is its time to the next one.
+        postWaitField.isEnabled =
+            mode != "auto_follow" && cue.cartPosition == nil && store.shownTimes[cue.id]?.postWait == nil
         renderTriggers(cueForEdit ?? cue)
         flaggedCheck.state = cue.raw["flagged"] == .bool(true) ? .on : .off
         armedCheck.state = cue.raw["armed"] == .bool(false) ? .off : .on

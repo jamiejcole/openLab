@@ -2208,7 +2208,11 @@ fn panic_stop_and_load_mid_crossfade_of_pictures() {
     until(&mut rig.s, at + SEC);
     let sent = rig.sent();
     none_plays_uncrossed(&sent);
-    let [a, b] = &Drawn::all(&sent)[..] else {
+    let mut drawn = Drawn::all(&sent);
+    // The files are read side by side, so B may be loaded before A. Their names are numbered in the
+    // order the cues were made.
+    drawn.sort_by_key(|d| (d.file.len(), d.file.clone()));
+    let [a, b] = &drawn[..] else {
         panic!("{sent:#?}")
     };
     // A has half a second left to fall in, and B comes at once.

@@ -329,6 +329,21 @@ final class InspectorTabMemoryTests: XCTestCase {
         XCTAssertGreaterThan(checked, 60)
     }
 
+    /// A page shown for the first time fills the tab, as one shown again does: left with no frame of its own it
+    /// was as large as its contents asked, with widths the layout engine settled either way.
+    func testAPageShownFirstFillsTheTab() throws {
+        for id in [Self.audio1, TestSnapshots.group, Self.fade] {
+            try select(id)
+            for tab in tabs {
+                try select(id, click: tab)
+                window.layoutIfNeeded()
+                let page = try XCTUnwrap(vc.tabView.selectedTabViewItem?.view)
+                XCTAssertEqual(page.frame, vc.tabView.contentRect, "\(id) \(tab)")
+                XCTAssertFalse(page.hasAmbiguousLayout, "\(id) \(tab)")
+            }
+        }
+    }
+
     // MARK: The Geometry thumbnail's read
 
     /// With Geometry hidden no file is read; choosing the tab starts the read, and choosing another

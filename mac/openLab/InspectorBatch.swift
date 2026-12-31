@@ -66,7 +66,8 @@ extension InspectorViewController {
             let shown = Set(
                 cues.map {
                     InspectorEdit.display(
-                        f, cue: $0, model: model, media: store.mediaDurations[$0.id], find: store.targetByID)
+                        f, cue: $0, model: model, media: store.mediaDurations[$0.id], find: store.targetByID,
+                        times: store.shownTimes[$0.id])
                 })
             let text = shown.count == 1 ? shown.first ?? "" : ""
             if f == .notes {
@@ -93,7 +94,9 @@ extension InspectorViewController {
         durationField.isEnabled = cues.allSatisfy {
             InspectorEdit.editsDuration($0, media: store.mediaDurations[$0.id])
         }
-        postWaitField.isEnabled = modes.contains { $0 != "auto_follow" } && cues.contains { $0.cartPosition == nil }
+        postWaitField.isEnabled =
+            modes.contains { $0 != "auto_follow" } && cues.contains { $0.cartPosition == nil }
+            && cues.contains { store.shownTimes[$0.id]?.postWait == nil }
         loadTimeField.isEnabled = kind == "load"
         // Several Target cues take one new target together (QLab 5 shows a kind's tab for a selection of that kind).
         newTargetField.isEnabled = kind == "target"
@@ -102,7 +105,10 @@ extension InspectorViewController {
         // The others' fields are switched on or off by their boxes before the hints below are judged.
         renderBatchOthers(cues)
         // A field that is off shows no Mixed hint, so it does not read as one to type in.
-        for f in InspectorField.allCases { if field(f)?.isEnabled == false { field(f)?.placeholderString = nil } }
+        // A duration or post-wait that only shows still says that the cues differ.
+        for f in InspectorField.allCases where field(f)?.isEnabled == false && f != .duration && f != .postWait {
+            field(f)?.placeholderString = nil
+        }
         // An empty field that is off draws like one that is on (AppKit dims only its text): it is dimmed whole.
         for f in batchDimmed { f.alphaValue = f.isEnabled ? 1 : Self.offAlpha }
         let allSound = cues.allSatisfy { $0.sounds(store.mediaDurations[$0.id]) }
@@ -427,6 +433,8 @@ extension InspectorViewController {
         }
         var commands: [Command] = []
         for cue in batchCues {
+            // A playlist child's post-wait is not typed: its own is kept for when it leaves the playlist.
+            if f == .postWait, store.shownTimes[cue.id]?.postWait != nil { continue }
             switch InspectorEdit.command(
                 f, text: text, cue: cue, model: model, typed: true,
                 emptied: drawnText[f]?.isEmpty == false, media: store.mediaDurations[cue.id],

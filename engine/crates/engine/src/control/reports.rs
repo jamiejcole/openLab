@@ -248,7 +248,11 @@ impl DocCx<'_> {
             // What stands at a point (loaded cues, then previews): one more message when it changes,
             // so a stopped preview's item is withdrawn and the loaded point it covered comes back.
             let mut standing = loaded.clone();
-            standing.extend(previews.iter().map(|p| (p.cue, p.elapsed, p.position)));
+            standing.extend(
+                previews
+                    .iter()
+                    .map(|p| (p.cue, p.elapsed, p.position, None)),
+            );
             let loaded_changed = standing != self.doc.last_loaded;
             // Patches a Fade cue moved: with every message while there are any, and in one of
             // their own when they change (a Fade moving them, a Reset putting them back).
@@ -272,11 +276,13 @@ impl DocCx<'_> {
                 || !previews.is_empty()
             {
                 items.extend(previews);
-                items.extend(loaded.iter().map(|&(cue, elapsed, position)| ProgressItem {
-                    cue,
-                    elapsed,
-                    remaining: None,
-                    position,
+                items.extend(loaded.iter().map(|&(cue, elapsed, position, remaining)| {
+                    ProgressItem {
+                        cue,
+                        elapsed,
+                        remaining,
+                        position,
+                    }
                 }));
                 items.sort_by_key(|i| i.cue);
                 self.doc.last_progress = Some(rendered);
@@ -305,9 +311,14 @@ impl DocCx<'_> {
     /// voice or picture, the point of its media file (seconds).
     fn loaded_points(&self) -> Vec<LoadedPoint> {
         let engine = self.doc.model.engine();
-        let mut points: BTreeMap<openlab_core::CueId, (f64, Option<f64>)> = engine
+        // A group loaded inside its shown length has the rest of it left, which an edit changes.
+        let mut points: BTreeMap<openlab_core::CueId, _> = engine
             .loaded_offsets()
-            .map(|(cue, offset)| (cue, (self.seconds(offset), None)))
+            .map(|(cue, offset)| {
+                let left = engine.shown_left(cue, offset).flatten();
+                let left = left.map(|l| self.seconds(l));
+                (cue, (self.seconds(offset), None, left))
+            })
             .collect();
         let positions = self
             .doc
@@ -318,12 +329,12 @@ impl DocCx<'_> {
             .map(|(cue, frame)| (cue, self.seconds(frame)))
             .chain(self.eng.loaded_pictures(self.doc.id));
         for (cue, position) in positions {
-            points.entry(cue).or_insert((0.0, None)).1 = Some(position);
+            points.entry(cue).or_insert((0.0, None, None)).1 = Some(position);
         }
         points
             .into_iter()
             .filter(|(cue, _)| engine.state(*cue) == openlab_core::CueState::Loaded)
-            .map(|(cue, (elapsed, position))| (cue, elapsed, position))
+            .map(|(cue, (elapsed, position, left))| (cue, elapsed, position, left))
             .collect()
     }
 

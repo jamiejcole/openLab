@@ -1152,6 +1152,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             syncActive(changed: cues)
             redrawTree(cues)
         case .progress(let ids): redraw(ids)
+        case .shownTimes(let ids): redraw(ids)
         case .waits: break
         case .notices: break
         }
@@ -1376,14 +1377,21 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             let pass = cue.flatMap {
                 LoopPass.of($0, p, fileDuration: store.mediaDurations[id]?.file, rate: store.playRate(id))
             }
-            let elapsed = p.elapsed
-            let remaining = pass.map { $0.length - $0.gone } ?? p.remaining
-            let times = Self.timesText(elapsed: elapsed, remaining: remaining)
-            cell.times.stringValue =
-                state == .paused || state == .stopping || auditions ? "\(label)  \(times)" : times
-            let barGone = pass?.gone ?? elapsed
+            var elapsed = p.elapsed
+            var remaining = pass.map { $0.length - $0.gone } ?? p.remaining
+            var barGone = pass?.gone ?? elapsed
+            // A group with nothing left to count (past its shown length, or that length unknown)
+            // stands at zero with all of it ahead; one with no shown length shows no times.
+            let isGroup = cue?.kindType == "group"
+            let length = store.shownTimes[id]?.length
+            if isGroup, remaining == nil, let length {
+                (elapsed, barGone, remaining) = (0, 0, length)
+            }
+            let times = isGroup && length == nil ? nil : Self.timesText(elapsed: elapsed, remaining: remaining)
+            let held = state == .paused || state == .stopping || auditions
+            cell.times.stringValue = [held ? label : nil, times].compactMap { $0 }.joined(separator: "  ")
             let total = barGone + (remaining ?? 0)
-            cell.bar.doubleValue = remaining != nil && total > 0 ? min(1, barGone / total) : 0
+            cell.bar.doubleValue = times != nil && remaining != nil && total > 0 ? min(1, barGone / total) : 0
             cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
         } else {
             cell.times.stringValue = label

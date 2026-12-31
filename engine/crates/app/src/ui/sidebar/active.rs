@@ -7,7 +7,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use openlab_core::protocol::{TransportAction, WireCueState};
-use openlab_core::{Cue, CueColor, CueId};
+use openlab_core::{Cue, CueColor, CueId, CueKind};
 
 use crate::store::Store;
 use crate::ui::controls::{self, Bezel};
@@ -154,11 +154,26 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         },
         _ => (0.0, 0.0, None),
     };
+    // A group with nothing left to count (past its shown length, or that length unknown) stands
+    // at zero with all of it ahead; one with no shown length shows no times.
+    let group = matches!(cue.kind, CueKind::Group { .. });
+    let length = store.shown_length(cue.id);
+    let (elapsed, into, remaining) = match (group, length, remaining) {
+        (true, Some(length), None) if store.progress.contains_key(&cue.id) => {
+            (0.0, 0.0, Some(length))
+        }
+        (true, None, _) if waits.pre.is_none() && waits.post.is_none() => (elapsed, 0.0, None),
+        _ => (elapsed, into, remaining),
+    };
     let held = matches!(run.state, WireCueState::Paused | WireCueState::Stopping);
-    let times = strings::active_times(
-        &times::running(elapsed),
-        remaining.map(times::running).as_deref(),
-    );
+    let times = if group && length.is_none() && waits.pre.is_none() && waits.post.is_none() {
+        String::new()
+    } else {
+        strings::active_times(
+            &times::running(elapsed),
+            remaining.map(times::running).as_deref(),
+        )
+    };
     let stopping = run.state == WireCueState::Stopping;
     let times = if store.runs_as_audition(cue.id) && !stopping {
         // It leads with the word, as a held cue does: it is not heard in the house. On its way
@@ -178,7 +193,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         &painter,
         Rect::from_x_y_ranges(text.x_range(), under..=(under + TIMES)),
         0.0,
-        &times,
+        times.trim_end(),
         &FontId::monospace(11.0),
         look.dim,
     );

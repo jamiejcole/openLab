@@ -219,6 +219,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
         playlist_next: vec![],
         warnings: vec![],
         media_durations: vec![],
+        shown_times: Vec::new(),
         auditioning: Vec::new(),
     }
 }
@@ -8367,5 +8368,143 @@ async fn osc_edits_keep_their_place_in_the_line() {
     drop(held);
     let (running, next) = runs(&real).await;
     assert_eq!((running, next), (vec![id(2)], Some(id(3))));
+    real.stop();
+}
+
+/// Flow `osc_answers_group_lengths`: a group's duration is the length the cue list shows, 0 where
+/// it shows none, and takes no write; running, its elapsed time stops there; a playlist's child
+/// answers the time to the next one for its post-wait; a remote that listens for updates hears the
+/// group change with what is in it.
+#[tokio::test]
+async fn osc_answers_group_lengths() {
+    let wait = |n, duration| cue(n, CueKind::Wait { duration });
+    let group = |n, mode, children| {
+        let crossfade = Default::default();
+        cue(
+            n,
+            CueKind::Group {
+                crossfade,
+                mode,
+                children,
+            },
+        )
+    };
+    let playlist = |loop_| GroupMode::Playlist {
+        loop_,
+        shuffle: false,
+    };
+    let heard = |n, seconds: usize| {
+        let file = show::wav(&show::dc(seconds * show::RATE as usize, 0.5));
+        show::audio(n, &file, 0)
+    };
+    let mut endless = heard(72, 1);
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut endless.kind
+    {
+        *last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    // Crossfading over 3 s, with a child too short for that between two others.
+    let mut blended = group(
+        60,
+        playlist(false),
+        vec![heard(61, 10), heard(62, 1), heard(63, 10)],
+    );
+    if let CueKind::Group { crossfade, .. } = &mut blended.kind {
+        crossfade.on = true;
+        crossfade.duration = 3.0;
+    }
+    let mut ws = workspace(vec![
+        group(10, GroupMode::Timeline, vec![wait(11, 10.0), wait(12, 5.0)]),
+        group(20, playlist(false), vec![wait(21, 100.0), wait(22, 50.0)]),
+        group(30, GroupMode::StartRandom, vec![wait(31, 100.0)]),
+        group(40, GroupMode::Timeline, vec![]),
+        group(50, playlist(true), vec![wait(51, 0.05)]),
+        blended,
+        group(70, playlist(false), vec![wait(71, 5.0), endless]),
+        group(80, GroupMode::StartFirstAndEnter, Vec::new()),
+    ]);
+    ws.settings.osc_access = single_passcode("show");
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/connect", vec![OscType::String("show".into())]))
+        .await;
+    assert_eq!(
+        body(&real.recv_at("/reply/connect").await)["status"],
+        json!("ok")
+    );
+    let data = async |number: &str, field: &str| {
+        let reply = real.read(number, field).await;
+        assert_eq!(reply["status"], json!("ok"), "{number} {field}");
+        reply["data"].clone()
+    };
+    for (number, length) in [("10", 10.0), ("20", 150.0), ("30", 0.0), ("40", 0.0)] {
+        for field in ["duration", "currentDuration"] {
+            assert_eq!(data(number, field).await, json!(length), "{number} {field}");
+        }
+        assert_eq!(data(number, "allowsEditingDuration").await, json!(false));
+    }
+    guard("the files to be read", async {
+        while data("60", "duration").await != json!(17.0) {}
+    })
+    .await;
+    for (number, length) in [("60", 17.0), ("50", 0.05), ("70", 0.0), ("80", 0.0)] {
+        for field in ["duration", "currentDuration"] {
+            assert_eq!(data(number, field).await, json!(length), "{number} {field}");
+        }
+    }
+    // A write changes nothing.
+    for field in ["duration", "duration/+/1"] {
+        real.send(msg(
+            &format!("/cue/10/{field}"),
+            if field == "duration" {
+                vec![OscType::Float(3.0)]
+            } else {
+                vec![]
+            },
+        ))
+        .await;
+        let reply = body(&real.recv_at(&format!("/reply/cue/10/{field}")).await);
+        assert_eq!(reply["status"], json!("error"), "{field}");
+    }
+    assert_eq!(data("10", "duration").await, json!(10.0));
+    // A playlist's child: the time to the next one; its continue mode as stored.
+    assert_eq!(data("21", "postWait").await, json!(100.0));
+    assert_eq!(data("22", "postWait").await, json!(0.0));
+    assert_eq!(data("21", "continueMode").await, json!(0));
+    assert_eq!(data("11", "postWait").await, json!(10.0));
+
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    real.send(msg("/cue/12/duration", vec![OscType::Float(20.0)]))
+        .await;
+    let group = id(10).to_string().to_uppercase();
+    real.recv_at(&format!("/update/workspace/{}/cue_id/{group}", ws_id()))
+        .await;
+    assert_eq!(data("10", "duration").await, json!(20.0));
+    real.send(msg("/updates", vec![OscType::Int(0)])).await;
+
+    real.send(msg("/cue/20/start", vec![])).await;
+    real.send(msg("/cue/50/start", vec![])).await;
+    guard("the groups to run", async {
+        while data("50", "isRunning").await != json!(true) {}
+    })
+    .await;
+    real.render(show::RATE as usize);
+    guard("the elapsed time to be told", async {
+        while data("20", "actionElapsed").await.as_f64().unwrap() < 0.9 {}
+    })
+    .await;
+    let told = async |number: &str, field: &str| data(number, field).await.as_f64().unwrap();
+    let elapsed = told("20", "actionElapsed").await;
+    let share = told("20", "percentActionElapsed").await;
+    assert!((share - elapsed / 150.0).abs() < 1e-6, "{share} {elapsed}");
+    let elapsed = told("21", "postWaitElapsed").await;
+    assert!((0.9..=1.0).contains(&elapsed), "{elapsed}");
+    let share = told("21", "percentPostWaitElapsed").await;
+    assert!((share - elapsed / 100.0).abs() < 1e-6, "{share}");
+    // Past its length the elapsed time stops there, with no share.
+    assert_eq!(told("50", "actionElapsed").await, 0.05);
+    assert_eq!(told("50", "percentActionElapsed").await, 0.0);
+    assert_eq!(told("50", "duration").await, 0.05);
     real.stop();
 }

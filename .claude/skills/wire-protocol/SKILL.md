@@ -26,6 +26,8 @@ Core `collab.rs` decides what a guest, another computer that joined the show, ma
 - The joining engine filters what it gets with `guest_message` too and keeps a copy: a new `RuntimeChange` or field of `Snapshot` goes into `net/collab/copy.rs`.
 - `admit` returns `new_files`: whoever calls it must check each file's real path (`real_path_inside`), as a link in the show folder can lead out of it.
 
+`shown_times` (and the snapshot's list) holds only display values the engine works out; a change with every optional field absent removes what a client holds for that cue.
+
 `cue_state`'s `crossfade` (`out`) is a mark beside the state, as `tailing` is; a collaboration copy carries it (`net/collab/copy.rs`).
 
 ## Version rule

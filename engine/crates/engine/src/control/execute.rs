@@ -256,6 +256,11 @@ impl DocCx<'_> {
         if !rest.is_empty() {
             self.carry(rest);
         }
+        // Once for all of the above: a flag check when nothing a length goes by changed.
+        let shown = self.doc.model.take_shown_times();
+        if !shown.is_empty() {
+            self.runtime(shown.into_iter().map(RuntimeChange::ShownTimes).collect());
+        }
     }
 
     /// Feedback past what one wake follows: due at the next (dated 0, so [`Self::wait_hint`]

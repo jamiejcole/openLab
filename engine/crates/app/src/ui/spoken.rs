@@ -79,7 +79,8 @@ pub fn row(store: &Store, cue: &Cue, place: &Place) -> String {
     if cue.pre_wait > 0.0 {
         details.push(words::pre_wait(cue.pre_wait));
     }
-    let length = resting_shown(store.workspace(), cue, store.durations.get(&cue.id));
+    let length = resting_shown(store.workspace(), cue, store.durations.get(&cue.id))
+        .or(store.shown_length(cue.id));
     if let Some(length) = length.filter(|l| *l > 0.0) {
         details.push(words::duration(length));
     }
@@ -87,7 +88,8 @@ pub fn row(store: &Store, cue: &Cue, place: &Place) -> String {
         // An auto-follow and a Wait cue's post-wait column reads the duration, said already.
         let timed = matches!(cue.kind, CueKind::Wait { .. });
         let wait = cues::post_wait(store, cue);
-        if wait > 0.0 && cue.continue_mode != ContinueMode::AutoFollow && !timed {
+        let own = cue.continue_mode != ContinueMode::AutoFollow && !timed;
+        if wait > 0.0 && (own || store.join(cue.id).is_some()) {
             details.push(words::post_wait(wait));
         }
         if cue.continue_mode != ContinueMode::DoNotContinue {

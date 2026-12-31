@@ -233,13 +233,23 @@ fn has_hours(store: &Store, list: openlab_core::CueListId) -> bool {
         .unwrap_or_default();
     while let Some(cue) = stack.pop() {
         stack.extend(cue.children());
-        let resting =
-            resting_shown(store.workspace(), cue, store.durations.get(&cue.id)).unwrap_or(0.0);
+        // Only a group has a shown length.
+        let resting = resting_shown(store.workspace(), cue, store.durations.get(&cue.id))
+            .or(store.shown_length(cue.id))
+            .unwrap_or(0.0);
         if cue.pre_wait.max(cues::post_wait(store, cue)).max(resting) >= HOUR {
             return true;
         }
     }
     false
+}
+
+/// Whether the cue's cell may read its progress's time gone. A group past its length, or with
+/// none, does not; one loaded past its length reads the point.
+pub fn reads_time_gone(store: &Store, cue: CueId, p: &ProgressItem) -> bool {
+    p.remaining.is_some()
+        || !matches!(store.cue(cue).map(|c| &c.kind), Some(CueKind::Group { .. }))
+        || (store.state(cue).state == WireCueState::Loaded && store.shown_length(cue) > Some(0.0))
 }
 
 /// What a list's columns are fitted to, kept until the show or its files' lengths change.
@@ -307,7 +317,9 @@ fn fitted(ui: &Ui, view: &mut View<'_>, size: RowSize) -> Fitted {
     // A running time with no end stored (a looping group, a still) can pass an hour as it counts.
     let rows = &view.win.rows;
     let mut playing = store.progress.iter();
-    fitted.hours |= playing.any(|(cue, p)| p.elapsed >= HOUR && rows.index(*cue).is_some());
+    fitted.hours |= playing.any(|(cue, p)| {
+        p.elapsed >= HOUR && reads_time_gone(store, *cue, p) && rows.index(*cue).is_some()
+    });
     fitted
 }
 
@@ -914,6 +926,9 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
         #[allow(clippy::cast_possible_truncation)]
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
+    if matches!(cue.kind, CueKind::Group { .. }) {
+        return group_shown(store, cue, gone);
+    }
     let resting = resting_shown(store.workspace(), cue, store.durations.get(&cue.id));
     // Effects that ring on: the cell stands where the cue ended.
     if store.is_ringing(cue.id) {
@@ -955,6 +970,53 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
     }
 }
 
+/// A group's Duration cell: its length, or how far it is into it (the time left, counting
+/// down) with the part gone. Past the length, or with none, nothing counts.
+fn group_shown(store: &Store, cue: &Cue, gone: bool) -> (Option<f64>, Option<f32>) {
+    let Some(length) = store.shown_length(cue.id) else {
+        return (None, None);
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let part = |a: f64, b: f64| (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32);
+    let Some(p) = store.progress.get(&cue.id) else {
+        return (Some(length), None);
+    };
+    if store.state(cue.id).state == WireCueState::Loaded && !store.previewing.contains(&cue.id) {
+        // An unknown or empty one stays at zero; loaded past the length, it reads the point.
+        return match loaded_stand(store, cue, p) {
+            Some((at, Some(of))) if length > 0.0 => {
+                (Some(if gone { at } else { of - at }), part(at, of))
+            }
+            Some((at, None)) if length > 0.0 => (Some(at), None),
+            _ => (Some(length), None),
+        };
+    }
+    match p.remaining {
+        Some(left) => (
+            Some(if gone { p.elapsed } else { left }),
+            part(p.elapsed, p.elapsed + left),
+        ),
+        None => (Some(length), None),
+    }
+}
+
+/// How far a playlist's child is on its way to the join while it counts there: from its start
+/// to `join` seconds, unless the next one is already fading it out.
+fn to_join(store: &Store, cue: &Cue, join: f64) -> Option<f64> {
+    let p = store.progress.get(&cue.id)?;
+    let at = if store.state(cue.id).state == WireCueState::Loaded
+        && !store.previewing.contains(&cue.id)
+    {
+        // Loaded to a time, it stands there.
+        loaded_stand(store, cue, p)?.0
+    } else if store.is_marked_leaving(cue.id) {
+        return None;
+    } else {
+        p.elapsed
+    };
+    (at < join).then_some(at)
+}
+
 /// Where a loaded cue stands in its action (Load to Time, a Load cue, a click in its timeline), and
 /// its length where that is known; `None` for one loaded at its start.
 fn loaded_stand(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, Option<f64>)> {
@@ -970,8 +1032,11 @@ fn loaded_stand(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, Opti
     } else {
         p.position.map_or(0.0, |position| position - start)
     };
-    let length =
-        cues::duration(store.workspace(), cue, store.durations.get(&cue.id)).filter(|l| *l > 0.0);
+    let mut length = cues::resting_length(store, cue).filter(|l| *l > 0.0);
+    // A looping group can be loaded past its one pass: that is a point with no bar.
+    if matches!(cue.kind, CueKind::Group { .. }) {
+        length = length.filter(|l| at <= *l);
+    }
     (at > 0.0).then(|| (length.map_or(at, |l| at.min(l)), length))
 }
 
@@ -1269,9 +1334,26 @@ fn draw_row(
         Some(w) => time(columns.pre, count(w, view.win.elapsed[0]), true),
         None => time(columns.pre, cue.pre_wait, cue.pre_wait > 0.0),
     }
-    match waits.post {
-        Some(w) => time(columns.post, count(w, view.win.elapsed[2]), true),
-        None => {
+    // A playlist child's Post-Wait is its time to the next one, whatever its own is.
+    match (store.join(cue.id), waits.post) {
+        (Some(join), _) => {
+            let at = to_join(store, cue, join);
+            #[allow(clippy::cast_possible_truncation)]
+            if let Some(at) = at {
+                let colour = progress_colour(store, cue.id, &look);
+                progress(
+                    &painter,
+                    Columns::cell(columns.post, rect),
+                    (at / join) as f32,
+                    ink.mark(colour),
+                );
+            }
+            let gone = view.win.elapsed[2];
+            let shown = at.map_or(join, |at| if gone { at } else { join - at });
+            time(columns.post, shown, join > 0.0);
+        }
+        (None, Some(w)) => time(columns.post, count(w, view.win.elapsed[2]), true),
+        (None, None) => {
             // A Wait cue's post-wait is its length: running, it counts with the action in every
             // continue mode, not only when the engine times a post-wait.
             let running = store
@@ -1706,7 +1788,7 @@ pub fn clipped(painter: &Painter, cell: Rect, left: f32, s: &str, font: &FontId,
     painter.galley(pos2(cell.left() + left, y), galley, colour);
 }
 
-/// How far a running cue is, behind its Duration: the cell outlined in the colour and filled to
+/// How far a running cue is, behind its Duration or a playlist child's Post-Wait: the cell outlined in the colour and filled to
 /// the part gone.
 fn progress(painter: &Painter, cell: Rect, part: f32, colour: Color32) {
     let frame = cell.shrink2(vec2(1.0, 3.0));
@@ -1828,6 +1910,10 @@ fn edit_cell(
     let Some(mut editing) = view.win.editing.take_if(|e| e.cue == cue.id) else {
         return;
     };
+    // A cell being typed in may have become one that is only shown.
+    if editing.field == Field::PostWait && view.doc.store.join(cue.id).is_some() {
+        return;
+    }
     let mut cell = Columns::cell(columns.of(editing.field), row);
     if editing.field == Field::Name {
         // The name's field is where the name is, the frames of its groups in view beside it, and

@@ -728,6 +728,41 @@ fn playlist_plays_children_one_after_another() {
 }
 
 #[test]
+fn a_playlist_does_not_wait_out_a_disarmed_childs_pre_wait() {
+    let mut off = timed(wait(11, 1.0), 4.0, 0.0, DNC);
+    off.armed = false;
+    let children = vec![wait(10, 2.0), off, wait(12, 2.0)];
+    let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+    rig.go(0);
+    let tick = rig.tick(2000);
+    assert_eq!(starts(&tick), [(id(12), 2000)]);
+    assert_eq!(changes(&tick, 11), []);
+    assert_eq!(changes(&rig.tick(4000), 1), [(CueState::Idle, 4000)]);
+}
+
+#[test]
+fn the_shown_length_does_not_time_the_follow_on() {
+    // A looping playlist in a timeline is shown with one pass; the timeline still never ends.
+    // A start-first group is shown with no length; what follows it waits for its chain.
+    let endless = grp(2, playlist(true, false), vec![wait(20, 1.0)]);
+    let timeline = timed(grp(1, TIMELINE, vec![endless]), 0.0, 0.0, AF);
+    let chain = vec![timed(wait(30, 1.0), 0.0, 0.0, AF), wait(31, 1.0)];
+    let first = timed(grp(3, ENTER, chain), 0.0, 0.0, AF);
+    let mut rig = Rig::new(vec![timeline, memo(4), first, memo(5)]);
+    let shown: Vec<_> = (rig.engine.take_shown_times(&rig.ws).into_iter())
+        .filter_map(|t| Some((t.cue, t.length?)))
+        .collect();
+    assert_eq!(shown, [(id(1), 1.0), (id(2), 1.0)]);
+    rig.go(0);
+    let later = rig.tick(5000);
+    assert!(starts(&later).iter().all(|(c, _)| *c != id(4)), "{later:?}");
+    assert!(rig.state(1).is_active());
+    rig.start(5000, 3);
+    rig.tick(6000);
+    assert!(starts(&rig.tick(7000)).contains(&(id(5), 7000)));
+}
+
+#[test]
 fn looping_playlist_wraps_until_it_is_stopped() {
     let p = timed(
         grp(1, playlist(true, false), vec![wait(10, 1.0), wait(11, 1.0)]),
@@ -3151,14 +3186,14 @@ fn a_playlist_loaded_to_a_time_starts_the_child_the_time_reaches() {
             disarmed(),
             false,
             13.0,
-            vec![(12, 0, 1000)],
+            vec![(12, 0, 3000)],
         ),
         (
             "in a disarmed one's wait",
             disarmed(),
             false,
             11.0,
-            vec![(12, 1000, 0)],
+            vec![(12, 0, 1000)],
         ),
         (
             "a broken one passed",
@@ -4457,4 +4492,70 @@ fn a_disarmed_child_on_its_own_way_is_passed_over_in_a_crossfading_playlist() {
     assert_eq!(rig.engine.next_in_playlist(id(1)), Some(id(11)));
     let said = rig.start(500, 1);
     assert_eq!(voice_starts(&said), [(id(11), 500, 0)]);
+}
+
+/// Loads playlist 1 to `time` seconds and starts it, running it past its end: whether `c` was
+/// loaded ahead of its turn, and whether `skipped` was ever loaded or run.
+fn loaded_and_started(rig: &mut Rig, time: f64, skipped: u128, c: u128) -> (bool, bool) {
+    let mut said = rig.at(100, Input::Load { cue: id(1), time });
+    let ready = rig.state(c) == CueState::Loaded;
+    said.extend(rig.start(200, 1));
+    for t in (1..=8).map(|n| 200 + n * 5000) {
+        said.extend(rig.tick(t));
+    }
+    let touched = changes(&said, skipped)
+        .iter()
+        .any(|(s, _)| *s != CueState::Idle);
+    (ready, touched)
+}
+
+#[test]
+fn a_playlist_loaded_to_a_join_loads_past_a_disarmed_child() {
+    for pre in [0.0, 2.0] {
+        let mut off = timed(wait(11, 5.0), pre, 0.0, DNC);
+        off.armed = false;
+        let children = vec![wait(10, 10.0), off, wait(12, 5.0)];
+        let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+        assert_eq!(loaded_and_started(&mut rig, 10.0, 11, 12), (true, false));
+        assert_eq!(rig.state(11), CueState::Idle);
+    }
+}
+
+#[test]
+fn a_looping_playlist_loaded_to_its_round_loads_past_a_disarmed_first_child() {
+    let mut off = wait(10, 5.0);
+    off.armed = false;
+    let children = vec![off, wait(11, 5.0)];
+    let mut rig = Rig::new(vec![grp(1, playlist(true, false), children)]);
+    assert_eq!(loaded_and_started(&mut rig, 5.0, 10, 11), (true, false));
+}
+
+#[test]
+fn a_playlist_loaded_to_a_join_loads_past_a_broken_child() {
+    let mut gone = sound(11);
+    if let CueKind::Audio { media, .. } = &mut gone.kind {
+        *media = None;
+    }
+    let children = vec![wait(10, 10.0), gone, wait(12, 5.0)];
+    let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+    assert!(loaded_and_started(&mut rig, 10.0, 11, 12).0);
+}
+
+#[test]
+fn a_timeline_that_only_a_disarmed_child_makes_long_has_no_time_left() {
+    let mut off = wait(11, 6.0);
+    off.armed = false;
+    let timeline = |kids| Rig::new(vec![grp(1, TIMELINE, kids)]);
+    let left = |rig: &mut Rig| {
+        rig.engine.take_shown_times(&rig.ws);
+        rig.go(0);
+        (rig.engine.timers(1000))
+            .find(|t| t.cue == id(1))
+            .map(|t| t.remaining)
+    };
+    let mut rig = timeline(vec![wait(10, 2.0), off.clone()]);
+    assert_eq!(left(&mut rig), Some(None));
+    // An armed one as long as the disarmed one: the length counts.
+    let mut rig = timeline(vec![wait(10, 6.0), off]);
+    assert_eq!(left(&mut rig), Some(Some(5000)));
 }

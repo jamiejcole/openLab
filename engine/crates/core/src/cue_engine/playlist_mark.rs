@@ -455,7 +455,7 @@ impl CueEngine {
         ws: &Workspace,
     ) -> Meet {
         let fresh = || {
-            if crossfades && (!self.is_armed(c) || self.has_problems(c.id)) {
+            if !self.is_armed(c) || (crossfades && self.has_problems(c.id)) {
                 Meet::Passed {
                     started: false,
                     ended: false,

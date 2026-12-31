@@ -1,0 +1,26 @@
+{
+  "about": "A group's length over an hour at the least window with the sidebar, light: the time columns widen and nothing is cut, then the group running.",
+  "show": "GroupLengths",
+  "media": {"media/a.wav": 10, "media/b.wav": 5, "media/c.wav": 5},
+  "window": {"width": 1200, "height": 800},
+  "appearance": "light",
+  "steps": [
+    {"select": "8"},
+    {"key": "right"},
+    {"select": "8.1"},
+    {"tab": "basics"},
+    {"type": "inspector-duration", "text": "1:01:40"},
+    {"select": "7"},
+    {"key": "right"},
+    {"resize": [800, 500]},
+    {"click": "toggle-sidebar"},
+    {"click": "toggle-inspector"},
+    {"select": "8.1"},
+    {"shot": "over-an-hour-least"},
+    {"select": "8"},
+    {"key": "space"},
+    {"advance": 6},
+    {"select": "8"},
+    {"shot": "running-least"}
+  ]
+}

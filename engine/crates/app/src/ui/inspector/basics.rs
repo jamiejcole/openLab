@@ -23,6 +23,8 @@ use crate::{strings, times};
 /// The left column's width, its labels' and a time field's, as the macOS app's.
 const LEFT: f32 = 182.0;
 const LEFT_LABEL: f32 = 52.0;
+/// The number and time boxes: a time up to 99:59:59.999 is whole in one.
+pub(super) const BOX: f32 = 100.0;
 /// The right column (the colours and the boxes).
 const RIGHT: f32 = 103.0;
 const GAP: f32 = 8.0;
@@ -54,8 +56,10 @@ const MIN_HEIGHT: f32 = 148.0;
 fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
     let store = &view.doc.store;
     let on = field.is_typed_for(store, chosen.all());
-    // Off for several cues, the field is empty rather than mixed, as the macOS app's.
-    let blank = !on && chosen.many();
+    // Off for several cues, a field is drawn faint. A number is one cue's own, so its box is
+    // empty; a time that only shows still says that the cues differ.
+    let off = !on && chosen.many();
+    let blank = off && field == Field::Number;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         label(ui, LEFT_LABEL, strings::field(field));
@@ -74,7 +78,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
                 },
                 move |store, cue, text| field.command(store, cue, text),
                 // An auto-following cue's post-wait keeps its box.
-                Entry::short().blank(blank && field != Field::PostWait),
+                Entry::new(BOX).blank(off && field != Field::PostWait),
             );
             let asked = &mut view.win.inspector.focus_field;
             if asked.take_if(|f| *f == field).is_some() {
@@ -93,7 +97,8 @@ fn shown(store: &Store, field: Field, cue: &Cue) -> String {
     match field {
         Field::Duration if text.is_empty() => {
             let read = match cue.kind {
-                CueKind::Audio { .. } => false,
+                // A group with no length has an empty box.
+                CueKind::Audio { .. } | CueKind::Group { .. } => false,
                 CueKind::Video { .. } => matches!(
                     (store.durations.get(&cue.id)).and_then(|m| m.picture.as_ref()),
                     Some(ProbeReport::Still { .. })

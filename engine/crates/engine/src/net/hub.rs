@@ -623,6 +623,7 @@ mod tests {
                 playlist_next: vec![],
                 warnings: vec![],
                 media_durations: vec![],
+                shown_times: Vec::new(),
                 auditioning: Vec::new(),
             }),
         }));
@@ -749,6 +750,7 @@ mod tap_tests {
             playlist_next: vec![],
             warnings: vec![],
             media_durations: vec![],
+            shown_times: Vec::new(),
             auditioning: Vec::new(),
         }
     }

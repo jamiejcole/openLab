@@ -42,7 +42,7 @@ pub(crate) fn input_id(n: u128) -> InputPatchId {
     InputPatchId(Uuid::from_u128(0x1A00 + n))
 }
 
-fn input_patch(n: u128, device: &str) -> InputPatch {
+pub(crate) fn input_patch(n: u128, device: &str) -> InputPatch {
     InputPatch {
         id: input_id(n),
         name: format!("Input {n}"),
@@ -54,7 +54,7 @@ fn input_patch(n: u128, device: &str) -> InputPatch {
 
 /// A Mic cue reading `channels` channels of input patch `input` from `first`, out through the
 /// main patch: input 1 to output 1, input 2 to output 2, master at [`MASTER_DB`].
-fn mic(n: u128, input: Option<u128>, channels: u16, first: u16) -> Cue {
+pub(crate) fn mic(n: u128, input: Option<u128>, channels: u16, first: u16) -> Cue {
     let crosspoints = (0..u32::from(channels.min(2)))
         .map(|i| Crosspoint {
             input: i,

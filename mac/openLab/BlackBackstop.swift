@@ -193,7 +193,7 @@ final class BlackBackstop {
                     default: false
                     }
                 }
-        case .runtime, .progress, .waits: return false
+        case .runtime, .progress, .waits, .shownTimes: return false
         }
     }
 

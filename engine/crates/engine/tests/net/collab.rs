@@ -86,13 +86,7 @@ impl Computer {
             request(id, Request::SetSharing { on: true })
         })
         .await;
-        let code = loop {
-            if let ServerMessage::Collaboration { state } = self.window.next().await
-                && let Some(code) = state.code
-            {
-                break code.code;
-            }
-        };
+        let code = self.told(|state| state.code.clone()).await.code;
         let port = |m: &ServerMessage| match m {
             ServerMessage::Log { message, .. } => {
                 let (_, port) = message.split_once("can join on port ")?;
@@ -121,15 +115,28 @@ impl Computer {
         }
     }
 
-    /// The computers that may join, once one has.
-    async fn guest(&mut self) -> GuestEntry {
+    /// What `find` takes from the newest news of its sharing, once there is any it takes something
+    /// from. News may come before the answer to what caused it, so it may have been read already.
+    async fn told<T>(&mut self, find: impl Fn(&CollaborationState) -> Option<T>) -> T {
+        let state = |m: &ServerMessage| match m {
+            ServerMessage::Collaboration { state } => Some(find(state)),
+            _ => None,
+        };
         loop {
-            if let ServerMessage::Collaboration { state } = self.window.next().await
-                && let [guest] = state.guests.as_slice()
-            {
-                return guest.clone();
+            if let Some(Some(found)) = self.window.seen.iter().rev().find_map(state) {
+                return found;
             }
+            self.window.next().await;
         }
+    }
+
+    /// The computer that may join, once one has.
+    async fn guest(&mut self) -> GuestEntry {
+        let one = |state: &CollaborationState| match state.guests.as_slice() {
+            [guest] => Some(guest.clone()),
+            _ => None,
+        };
+        self.told(one).await
     }
 
     async fn joins(&mut self, port: u16, code: CollabCode) -> Outcome {
@@ -936,6 +943,19 @@ async fn a_shared_show_is_found_and_joined_with_its_code_and_later_without() {
     assert_eq!(opened(laptop.ask(join(&again[0], None)).await), doc);
     end(booth.engine);
     end(laptop.engine);
+}
+
+/// The code is found though its news was read before the answer to sharing, as when the link was open
+/// already for another show: no more news comes then, and a wait for it would never end.
+#[tokio::test]
+async fn a_code_told_before_the_answer_to_sharing_is_not_waited_for() {
+    let mut booth = Computer::start("Booth").await;
+    let first = booth.share().await;
+    // The last news of a show shared with nobody: the address, which is looked up aside.
+    let address = |state: &CollaborationState| state.addresses.first().cloned();
+    booth.told(address).await;
+    assert_eq!(booth.share().await, first);
+    end(booth.engine);
 }
 
 /// Flow B: nothing is announced before sharing is on; sharing switched off, the show closed or

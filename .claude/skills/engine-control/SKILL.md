@@ -118,6 +118,8 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 ## Model changes
 - A doc's workspace and cue engine live in `DocModel` (`control/model.rs`) with private fields. The workspace is written only through `DocModel::edit()`, a guard whose drop calls `engine.model_changed()`; `touched(footprint)` / `ended(footprint, result)` end it with `model_changed_cues(footprint)` instead.
   Every path (command, undo, redo, relink, save-as re-spelling, `SetArmed`, a copy's fresh id) goes through it. A footprint that misses a cue is not caught by types; debug builds' edit cross-check counts it (skill `cue-engine`).
+- Shown lengths (groups, playlist children; skill `cue-engine`): `feed_all` ends by sending the changed values as `shown_times` runtime changes, so they follow the edit's `model_changed` and each file length fed; the snapshot's `shown_times` is what was last sent.
+- Progress of a group: `remaining` comes from the kept shown length (`CueEngine::shown_left`), one lookup; never walk a group's cues in a report. A loaded group's is part of `last_loaded`, so an edit sends it again.
 - An edit that changes nothing (`Ok(false)`, empty footprint) costs no rebuild, revision, `model_changed`, `document`, or dirty flag.
 - Exactly one `model_changed { revision, upserts, deletes }` per model edit; revision rises by one per message, so a gap means the client asks for a `snapshot`. A newly opened doc is a `snapshot`, not a diff.
 - Contents come from `Command::footprint()` (a transaction is the union; undo/redo use the step about to be applied, `peek_undo`/`peek_redo`), read back with `model_changes`, never by diffing workspaces.

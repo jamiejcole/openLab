@@ -407,6 +407,30 @@ impl Run<'_> {
                 }
                 return true;
             }
+            // A column's title pressed: a time column then counts the other way.
+            ("drag", "cue-list") if step["header"].is_string() => {
+                let rows = self.s.row_names();
+                let top = rows
+                    .iter()
+                    .filter_map(|t| self.s.row_drawn(t))
+                    .map(|r| r.top());
+                let top = top.fold(f32::MAX, f32::min);
+                let title = step["header"].as_str().unwrap_or("");
+                let words = self.s.drawn_words().into_iter();
+                match words
+                    .filter(|(word, at, _)| word == title && at.y < top)
+                    .map(|(_, at, _)| at)
+                    .next()
+                {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click the {title} title"));
+                    }
+                    None => self.skip(step, "no column of that title"),
+                }
+                return true;
+            }
             // A row dropped on another, at the part of it `to` says.
             ("drag", "cue-list") if step["to_row"].is_string() => {
                 let find = |wanted: &str| {
@@ -841,6 +865,7 @@ fn of_inspector(id: &str) -> Option<Named> {
         "inspector-second-colour-on" => (Role::Button, strings::SECOND_COLOUR),
         "inspector-continue" => (Role::ComboBox, strings::CONTINUE),
         "inspector-post-wait" => (Role::TextInput, strings::POST_WAIT),
+        "inspector-duration" => (Role::TextInput, strings::DURATION),
         "inspector-target-type" => (Role::ComboBox, strings::TARGET_TYPE),
         "inspector-target-patch" => (Role::ComboBox, strings::TARGET_PATCH),
         "inspector-target-clear" => (Role::Button, strings::CLEAR_TARGET),

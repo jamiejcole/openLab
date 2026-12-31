@@ -40,6 +40,7 @@ mod second;
 mod seek;
 mod send;
 mod shape;
+mod shown;
 mod slot_index;
 mod slots;
 mod tails;
@@ -196,6 +197,8 @@ pub struct CueEngine {
     loaded_now: Vec<CueId>,
     /// One pass of each Audio cue's trimmed range, from the binary (`Input::CuePassLengths`).
     pass_lengths: BTreeMap<CueId, SampleTime>,
+    /// The lengths the cue list shows (`shown.rs`).
+    shown: shown::Shown,
     /// How many such passes have run (a cost measure, see `model_syncs`).
     model_syncs: u64,
     /// Walks of the whole workspace made to follow edits (a cost measure, see
@@ -368,6 +371,7 @@ impl CueEngine {
             lengths_changed: Vec::new(),
             loaded_now: Vec::new(),
             pass_lengths: BTreeMap::new(),
+            shown: shown::Shown::default(),
             model_syncs: 0,
             whole_show_passes: 0,
             waiting: VecDeque::new(),
@@ -990,6 +994,7 @@ impl CueEngine {
                         None => self.lengths.remove(&cue),
                     };
                     if old != length {
+                        self.shown.dirty.insert(cue);
                         self.lengths_changed.push(cue);
                         changed.push(cue);
                     }
@@ -1000,10 +1005,13 @@ impl CueEngine {
             }
             Input::CuePassLengths { lengths } => {
                 for (cue, length) in lengths {
-                    match length {
+                    let old = match length {
                         Some(frames) => self.pass_lengths.insert(cue, frames),
                         None => self.pass_lengths.remove(&cue),
                     };
+                    if old != length {
+                        self.shown.dirty.insert(cue);
+                    }
                 }
             }
             Input::SliceProblems { cues } => self.slice_problems(cues, cx),

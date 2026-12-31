@@ -307,7 +307,7 @@ fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList, chosen: Chosen<'_>) 
                     let now = list.number.clone().unwrap_or_default();
                     let shape = Shape {
                         size: Size::Small,
-                        ..Shape::regular(80.0)
+                        ..Shape::regular(super::basics::BOX)
                     };
                     let number = field(ui, view, words::LIST_NUMBER, list.id, &now, shape);
                     if let Some(text) = number {
@@ -328,7 +328,7 @@ fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList, chosen: Chosen<'_>) 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     label(ui, LEFT_LABEL, name);
-                    off_field(ui, view, &times::precise(0.0), 80.0);
+                    off_field(ui, view, &times::precise(0.0), super::basics::BOX);
                 });
             }
             ui.horizontal(|ui| {

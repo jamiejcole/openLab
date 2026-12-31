@@ -7,8 +7,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::wire::{
-    CueMediaDuration, RuntimeChange, WireBrokenReason, WireCrossfade, WireCueState, WireProblem,
-    WireResolution, WireWarning,
+    CueMediaDuration, CueShownTimes, RuntimeChange, WireBrokenReason, WireCrossfade, WireCueState,
+    WireProblem, WireResolution, WireWarning,
 };
 use super::{
     DocId, MAX_SERVER_FRAME_BYTES, PROTOCOL_VERSION, ProtocolError, RequestId, decode, encode,
@@ -1465,6 +1465,10 @@ pub struct Snapshot {
     /// keeps them, so a snapshot of thousands of cues copies none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_durations: Vec<Arc<CueMediaDuration>>,
+    /// What each group, and each child of a playlist, shows, by cue id; later changes come as
+    /// `shown_times` runtime changes. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown_times: Vec<CueShownTimes>,
     /// Cues running or previewing on the audition outputs; later changes come as `auditioning`
     /// runtime changes. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

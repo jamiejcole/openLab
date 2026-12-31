@@ -3861,6 +3861,32 @@ pub(crate) fn end(mut engine: Engine) {
     assert!(status.success(), "{status}: {:?}", engine.seen);
 }
 
+/// How many pipes a program started as an engine is has open: it lists its files itself.
+#[cfg(unix)]
+fn pipes_open_in_an_engine() -> usize {
+    let list = ["-c", "ls -l /dev/fd/ >&2"];
+    let mut child = Engine::spawn(std::process::Command::new("sh").args(list));
+    child.exit_status();
+    let pipe = |l: &&String| l.starts_with('p') || l.contains("pipe:[");
+    child.seen.iter().filter(pipe).count()
+}
+
+/// Engines started at once hold no pipe of each other: one that holds another's stdin open keeps
+/// it running after [`end`] closed it. (Without the engine's own `spawn`, a few in a thousand do.)
+#[cfg(unix)]
+#[test]
+fn engines_started_at_once_never_inherit_each_others_pipes() {
+    // Its own, and those this process was itself started with (cargo's).
+    let alone = pipes_open_in_an_engine();
+    assert!(alone >= 2, "{alone}: not even its stdin and stderr");
+    let threads: Vec<_> = (0..8)
+        .map(|_| thread::spawn(|| (0..100).map(|_| pipes_open_in_an_engine()).max()))
+        .collect();
+    for t in threads {
+        assert_eq!(t.join().unwrap(), Some(alone), "an engine inherited a pipe");
+    }
+}
+
 pub(crate) fn request(id: RequestId, request: Request) -> ClientMessage {
     ClientMessage::Request { id, request }
 }

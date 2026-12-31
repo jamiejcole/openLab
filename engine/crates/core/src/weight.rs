@@ -43,9 +43,9 @@ pub const MAX_NOTICES_OF_A_KIND: usize = 50;
 
 /// Room for any cue's entries in a snapshot beside the workspace: its state and broken reason,
 /// preview, played, playlist mark and group warning, every problem it can have at once but for
-/// their text and media reference (counted apart, [`cue_room`]), and an Audio cue's media
-/// lengths and format.
-pub const WEIGHT_PER_CUE: usize = 512;
+/// their text and media reference (counted apart, [`cue_room`]), an Audio cue's media
+/// lengths and format, and its shown length and Post-Wait.
+pub const WEIGHT_PER_CUE: usize = 640;
 
 /// More room for a Video cue: its media lengths with all of its movie's sound tracks
 /// ([`crate::protocol::MAX_AUDIO_TRACKS`]), its picture's probe report and its missing-track

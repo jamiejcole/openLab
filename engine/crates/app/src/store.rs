@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::lists::GoList;
 use openlab_core::protocol::{
-    CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
+    CollaborationState, CueMediaDuration, CueMeter, CueShownTimes, Delete, DocumentState, LogEntry,
     MAX_STANDBY_LISTS, MediaCopyReport, Mover, OutputMeter, PatchLiveLevel, PersonSelection,
     ProgressItem, RemoteShowState, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
     Standby, StandbyHead, SystemStatus, TimecodeInputState, TimecodeInputStatus, TransportAction,
@@ -171,7 +171,9 @@ pub struct Store {
     pub waits: HashMap<CueId, Waits>,
     pub patch_levels: HashMap<PatchId, Vec<PatchLiveLevel>>,
     pub durations: HashMap<CueId, CueMediaDuration>,
-    /// Counts the changes to `durations`.
+    /// What the list shows for each group and each playlist's child, worked out by the engine.
+    shown_times: HashMap<CueId, CueShownTimes>,
+    /// Counts the changes to `durations` and `shown_times`.
     pub durations_changed: u64,
     /// For the Video cues whose file changed, or what the engine says of it: when, as
     /// [`Self::file_news`] counts.
@@ -308,6 +310,7 @@ impl Store {
             waits: HashMap::new(),
             patch_levels: HashMap::new(),
             durations: HashMap::new(),
+            shown_times: HashMap::new(),
             durations_changed: 0,
             files_changed: HashMap::new(),
             files_from: 0,
@@ -389,6 +392,11 @@ impl Store {
             .media_durations
             .into_iter()
             .map(|d| (d.cue, Arc::unwrap_or_clone(d)))
+            .collect();
+        store.shown_times = snapshot
+            .shown_times
+            .into_iter()
+            .map(|t| (t.cue, t))
             .collect();
         store
     }
@@ -628,6 +636,23 @@ impl Store {
             )
     }
 
+    /// Whether the cue has been told to leave its playlist's crossfade, paused or not.
+    pub fn is_marked_leaving(&self, cue: CueId) -> bool {
+        self.crossfading_out.contains(&cue)
+    }
+
+    /// A group's length, as the list shows it: none for a group that has none, or for any
+    /// other cue.
+    pub fn shown_length(&self, cue: CueId) -> Option<f64> {
+        self.shown_times.get(&cue)?.length
+    }
+
+    /// A playlist child's time from its start to the next one's, shown for its post-wait; none
+    /// for a cue that shows its own.
+    pub fn join(&self, cue: CueId) -> Option<f64> {
+        self.shown_times.get(&cue)?.post_wait
+    }
+
     /// The cue is being previewed: a press does not preview it again. One a panic is fading out can
     /// be.
     pub fn is_previewing(&self, cue: CueId) -> bool {
@@ -824,6 +849,10 @@ impl Store {
         self.progress.clear();
         self.gauges.clear();
         self.waits.clear();
+        if !self.shown_times.is_empty() {
+            self.shown_times.clear();
+            self.durations_changed += 1;
+        }
         self.patch_levels.clear();
         self.go_protected = false;
         self.copying = Copying::default();
@@ -1216,6 +1245,14 @@ impl Store {
             },
             RuntimeChange::GoProtection { active } => self.go_protected = active,
             RuntimeChange::Warning { warning } => self.warned(warning),
+            RuntimeChange::ShownTimes(times) => {
+                if times.length.is_none() && times.post_wait.is_none() {
+                    self.shown_times.remove(&times.cue);
+                } else {
+                    self.shown_times.insert(times.cue, times);
+                }
+                self.durations_changed += 1;
+            }
             RuntimeChange::MediaDuration(duration) => {
                 let held = self.durations.get(&duration.cue);
                 if held.and_then(|d| d.picture.as_ref()) != duration.picture.as_ref() {

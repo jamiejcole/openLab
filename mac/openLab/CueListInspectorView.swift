@@ -308,7 +308,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         let off: [NSControl] = [durationField, preWaitField, postWaitField, continuePopup]
         for f in [numberField, durationField, preWaitField, postWaitField] {
             f.isEnabled = f === numberField
-            f.widthAnchor.constraint(equalToConstant: 80).isActive = true
+            f.widthAnchor.constraint(equalToConstant: InspectorViewController.timeBoxWidth).isActive = true
             f.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
         for f in [durationField, preWaitField, postWaitField] { f.stringValue = CueTime.precise(0) }

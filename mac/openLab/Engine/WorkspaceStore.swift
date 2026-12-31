@@ -26,6 +26,8 @@ enum StoreChange: Sendable {
     case progress(Set<ModelID>)
     /// Cues whose pre-wait or post-wait countdown changed, began or ended.
     case waits(Set<ModelID>)
+    /// Groups and playlist children whose shown length or time to the next one changed.
+    case shownTimes(Set<ModelID>)
     /// The workspace warnings were replaced, or a runtime warning arrived.
     case notices
 }
@@ -119,6 +121,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     }
     /// Counts changes to `mediaDurations`, so a view can tell a length changed without comparing them.
     private(set) var mediaDurationsVersion: UInt64 = 0
+    /// What the list shows for each group and playlist child (`shown_times`), by cue. The engine drops a
+    /// cue's entry when the cue goes.
+    private(set) var shownTimes: [ModelID: CueShownTimes] = [:]
     /// Pre-wait and post-wait countdowns in progress (`progress.waits`), by cue.
     @Published private(set) var waits: [ModelID: [WaitProgress.Kind: WaitProgress]] = [:]
     /// The displays and where each stage is (VID-01), replaced by each `video_outputs` push or
@@ -349,6 +354,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         previews = [:]
         rateGauges = [:]
         waits = [:]
+        let lengths = Set(shownTimes.keys)
+        shownTimes = [:]
         // No list is in sync with an engine that is gone; a problem leaving drops its Warnings rows.
         let problems = timecodeInputs.values.contains { $0.problem != nil }
         if !timecodeInputs.isEmpty { timecodeInputs = [:] }
@@ -356,6 +363,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         if !live.isEmpty { changes.send(.runtime(cues: live, playheads: [])) }
         if !ticking.isEmpty { changes.send(.progress(ticking)) }
         if !waiting.isEmpty { changes.send(.waits(waiting)) }
+        if !lengths.isEmpty { changes.send(.shownTimes(lengths)) }
         if problems { changes.send(.notices) }
     }
 
@@ -1196,7 +1204,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             // in `status` is how a trailing loss is noticed (docs/protocol.md "Show log entries and status").
             if s.logSeq > logSeq { logGaps.send(s.logSeq) }
         case .closed(let doc):
-            if doc == client.workspace { onClosed?() }
+            if doc == client.workspace {
+                shownTimes = [:]
+                onClosed?()
+            }
         case .logEntry(let seq, let entry):
             // A live view appends the record; its number tells whether any were lost.
             logPushes.send((seq, entry))
@@ -1276,6 +1287,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
         mediaDurations = Dictionary((s.mediaDurations ?? []).map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
+        shownTimes = Dictionary((s.shownTimes ?? []).map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
         // The engine says again what each list it follows reads, after every snapshot; a list it no longer
         // follows (gone, or its sync turned off while this connection was away) is told no more, so its
         // status goes here.
@@ -1452,6 +1464,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var heads = Set<ModelID>()
         var progressEnded = Set<ModelID>()
         var waitsEnded = Set<ModelID>()
+        var lengths = Set<ModelID>()
         var noticed = false
         var goMoved = false
         for change in changes {
@@ -1542,6 +1555,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 if runtimeWarnings.count > Self.maxRuntimeWarnings {
                     runtimeWarnings.removeFirst(runtimeWarnings.count - Self.maxRuntimeWarnings)
                 }
+            case .shownTimes(let t):
+                shownTimes[t.cue] = t.length == nil && t.postWait == nil ? nil : t
+                lengths.insert(t.cue)
             case .mediaDuration(let d):
                 // The Time & Loops tab draws the file once its length is known (AUD-14).
                 mediaDurations[d.cue] = d
@@ -1585,6 +1601,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
         if !progressEnded.isEmpty { self.changes.send(.progress(progressEnded)) }
         if !waitsEnded.isEmpty { self.changes.send(.waits(waitsEnded)) }
+        if !lengths.isEmpty { self.changes.send(.shownTimes(lengths)) }
         if noticed { self.changes.send(.notices) }
         return .applied
     }

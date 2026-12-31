@@ -471,6 +471,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                     // An audition patch's device came or went.
                     if let self { self.showAlwaysAudition(self.store.alwaysAudition) }
                 case .progress, .waits: self?.syncMasthead()
+                case .shownTimes: break
                 }
             }
         }

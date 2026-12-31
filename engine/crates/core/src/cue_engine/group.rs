@@ -29,11 +29,34 @@ pub(super) struct Sequence {
 
 /// One pass of a playlist, in samples from its first child's start.
 #[derive(Clone, Copy, Debug, Default)]
-struct Pass {
+pub(super) struct Pass {
     /// Where the child after the last would start.
-    next: SampleTime,
+    pub(super) next: SampleTime,
     /// Where the last of them is over.
-    end: SampleTime,
+    pub(super) end: SampleTime,
+}
+
+impl Pass {
+    /// With one more child after it, `span` long from its start and `step` long to the start of
+    /// the one behind it.
+    pub(super) fn then(self, (span, step): (SampleTime, SampleTime)) -> Self {
+        Self {
+            next: self.next.saturating_add(step),
+            end: self.end.max(self.next.saturating_add(span)),
+        }
+    }
+}
+
+/// From a playlist child's start to the next one's: all of its `span`, less the crossfade where
+/// the two overlap, which takes no more than its `action`.
+pub(super) fn step_of(
+    span: SampleTime,
+    action: SampleTime,
+    kind: &CueKind,
+    overlap: Option<SampleTime>,
+) -> SampleTime {
+    let join = if overlaps(kind) { overlap } else { None };
+    span.saturating_sub(join.unwrap_or(0).min(action))
 }
 
 /// What has a playlist go on to its next child.
@@ -298,6 +321,10 @@ impl CueEngine {
         (depth, as_set): (usize, bool),
         cx: &Ctx,
     ) -> Option<(SampleTime, SampleTime)> {
+        // A playlist passes over a disarmed child, pre-wait and all.
+        if !as_set && !self.is_armed(c) {
+            return Some((0, 0));
+        }
         let span = self.span_of(c, depth, as_set, cx)?;
         let Some(overlap) = overlap else {
             return Some((span, span));
@@ -307,13 +334,12 @@ impl CueEngine {
         // starts, and is over sooner.
         let plays = match as_set {
             true => action >= overlap,
-            false => self.is_armed(c) && !self.has_problems(c.id),
+            false => !self.has_problems(c.id),
         };
         if !plays {
             return Some((0, 0));
         }
-        let ahead = if overlaps(&c.kind) { overlap } else { 0 };
-        Some((span, span.saturating_sub(ahead.min(action))))
+        Some((span, step_of(span, action, &c.kind, Some(overlap))))
     }
 
     /// One pass of a playlist over `children`, from the first one's start.
@@ -325,11 +351,7 @@ impl CueEngine {
         cx: &Ctx,
     ) -> Option<Pass> {
         (children.into_iter()).try_fold(Pass::default(), |pass, c| {
-            let (span, step) = self.turn_of(c, overlap, how, cx)?;
-            Some(Pass {
-                next: pass.next.saturating_add(step),
-                end: pass.end.max(pass.next.saturating_add(span)),
-            })
+            Some(pass.then(self.turn_of(c, overlap, how, cx)?))
         })
     }
 
@@ -410,7 +432,7 @@ impl CueEngine {
 
     /// The child of a playlist that `offset` samples into its action fall in: each child in turn
     /// (`order`; empty: as they stand) takes its nominal span, a looping playlist going round. One
-    /// that is not there or broken at run time is passed over, and one whose span is unknown or
+    /// that is disarmed or broken is passed over, and one whose span is unknown or
     /// endless takes all that is left. Where a crossfade has two playing, the one that ends first.
     /// None at or past the end, or if no child has a length.
     pub(super) fn child_at(
@@ -435,11 +457,17 @@ impl CueEngine {
         let walk = |offset: SampleTime| {
             let mut left = offset;
             for (place, c) in &pass {
-                if self.is_skipped(c) || matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
+                // A disarmed one is passed over even where the time falls on its start.
+                if !self.is_armed(c) || matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
                     continue;
                 }
                 match self.turn_of(c, overlap, (1, false), cx) {
-                    Some((span, step)) if left > 0 && left >= span => left -= step,
+                    // So is a broken one that has no time to wait out.
+                    Some((span, step))
+                        if left >= span && (left > 0 || span == 0 && self.has_problems(c.id)) =>
+                    {
+                        left -= step;
+                    }
                     _ => {
                         let (cue, place) = (c.id, *place);
                         return Ok(Aimed {
@@ -803,6 +831,12 @@ impl CueEngine {
                     break;
                 }
                 self.cut_leaving(child, at, cx);
+            } else if (self.position_in(children, child))
+                .and_then(|i| children.get(i))
+                .is_some_and(|c| self.passed_over(c))
+            {
+                p.current = Some((child, u64::MAX));
+                continue;
             }
             self.start(child, at, route, cx);
             if let Some(Slot::Active(run)) = self.slots.get(&child) {
@@ -829,6 +863,12 @@ impl CueEngine {
             Some(until) => Came::Falls(until),
             None => Came::Nothing,
         }
+    }
+
+    /// Whether a playlist reaching its child `c` goes past it at once: disarmed, and with no run
+    /// for this to be a second trigger of.
+    fn passed_over(&self, c: &Cue) -> bool {
+        !self.is_armed(c) && !self.busy(c.id)
     }
 
     /// Whether the child `c` of a playlist that crossfades plays if it is started now. One that has a
@@ -1339,7 +1379,13 @@ impl CueEngine {
         self.action_span(cue, 0, false, cx)
     }
 
-    fn action_span(&self, cue: &Cue, depth: usize, as_set: bool, cx: &Ctx) -> Option<SampleTime> {
+    pub(super) fn action_span(
+        &self,
+        cue: &Cue,
+        depth: usize,
+        as_set: bool,
+        cx: &Ctx,
+    ) -> Option<SampleTime> {
         Some(match &cue.kind {
             // A movie that holds its last picture ends only when it is stopped.
             CueKind::Video {
@@ -1510,6 +1556,8 @@ impl CueEngine {
                     return Came::Falls(until);
                 }
                 self.cut_leaving(next.id, at, cx);
+            } else if self.passed_over(next) {
+                continue;
             }
             self.start(next.id, at, route, cx);
             if self.busy(next.id) {

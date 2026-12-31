@@ -12,9 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use openlab_core::protocol::{
-    CueMediaDuration, CueProblems, CueStateEntry, Delete, DocumentState, MAX_SERVER_FRAME_BYTES,
-    PlayheadEntry, PlaylistNextEntry, RuntimeChange, ServerMessage, Snapshot, TimecodeInputState,
-    TimecodeInputStatus, Upsert, WireCueState, WireProblem, WireWarning, encode_server,
+    CueMediaDuration, CueProblems, CueShownTimes, CueStateEntry, Delete, DocumentState,
+    MAX_SERVER_FRAME_BYTES, PlayheadEntry, PlaylistNextEntry, RuntimeChange, ServerMessage,
+    Snapshot, TimecodeInputState, TimecodeInputStatus, Upsert, WireCueState, WireProblem,
+    WireWarning, encode_server,
 };
 use openlab_core::{
     CueContainer, CueId, CueIndex, CueKind, CueListId, Severity, Workspace, cue_is_sound, is_sound,
@@ -64,6 +65,7 @@ pub(super) struct Copy {
     playlist_next: BTreeMap<CueId, CueId>,
     pub(super) warnings: Vec<WireWarning>,
     durations: BTreeMap<CueId, Arc<CueMediaDuration>>,
+    shown: BTreeMap<CueId, CueShownTimes>,
     /// What the lists that follow timecode read: no snapshot says it.
     timecode: BTreeMap<CueListId, TimecodeInputStatus>,
     /// Its length on the wire when last measured, and what was added since at most.
@@ -91,6 +93,7 @@ impl Copy {
             playlist_next,
             warnings,
             media_durations,
+            shown_times,
         } = snapshot;
         // A window relies on what every engine keeps: ids that are one cue's, values in range.
         if (repair(&mut workspace).iter()).any(|issue| issue.severity == Severity::Error)
@@ -126,6 +129,7 @@ impl Copy {
                 .collect(),
             warnings,
             durations: media_durations.into_iter().map(|d| (d.cue, d)).collect(),
+            shown: shown_times.into_iter().map(|t| (t.cue, t)).collect(),
             // The show computer says again what each list reads, after its snapshot.
             timecode: BTreeMap::new(),
             measured: 0,
@@ -180,6 +184,7 @@ impl Copy {
                 .collect(),
             warnings: self.warnings.clone(),
             media_durations: self.durations.values().cloned().collect(),
+            shown_times: self.shown.values().cloned().collect(),
         }
     }
 
@@ -367,6 +372,14 @@ impl Copy {
                     self.durations.remove(&media.cue);
                 } else {
                     self.durations.insert(media.cue, Arc::new(media.clone()));
+                }
+            }
+            RuntimeChange::ShownTimes(times) => {
+                // Both absent: it has nothing to show.
+                if times.length.is_none() && times.post_wait.is_none() {
+                    self.shown.remove(&times.cue);
+                } else {
+                    self.shown.insert(times.cue, times.clone());
                 }
             }
             RuntimeChange::TimecodeInput(status) => {

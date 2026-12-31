@@ -113,6 +113,8 @@ enum RuntimeChange: Sendable, Decodable {
     case warning(WireWarning)
     /// Every field nil: the cue's lengths are not known now (drop what is held).
     case mediaDuration(CueMediaDuration)
+    /// What a group or a playlist's child shows now; both fields nil: nothing (drop what is held).
+    case shownTimes(CueShownTimes)
     /// TRG-04: what a cue list following timecode reads now.
     case timecodeInput(TimecodeInputStatus)
     /// PB-09: the cue started or stopped running or previewing on the audition outputs.
@@ -160,6 +162,8 @@ enum RuntimeChange: Sendable, Decodable {
             self = .warning(try c.decode(WireWarning.self, forKey: "warning"))
         case "media_duration":
             self = .mediaDuration(try CueMediaDuration(from: decoder))
+        case "shown_times":
+            self = .shownTimes(try CueShownTimes(from: decoder))
         case "timecode_input":
             self = .timecodeInput(try TimecodeInputStatus(from: decoder))
         case "auditioning":
@@ -331,6 +335,8 @@ struct Snapshot: Sendable, Decodable {
     var warnings: [WireWarning]
     /// Absent (none known): nil.
     var mediaDurations: [CueMediaDuration]?
+    /// What each group and playlist child shows (absent: none).
+    var shownTimes: [CueShownTimes]?
     /// Cues on the audition outputs (PB-09; absent: none).
     var auditioning: [ModelID]?
     enum CodingKeys: String, CodingKey {
@@ -342,6 +348,22 @@ struct Snapshot: Sendable, Decodable {
         case groupWarnings = "group_warnings"
         case playlistNext = "playlist_next"
         case mediaDurations = "media_durations"
+        case shownTimes = "shown_times"
+    }
+}
+
+/// What the cue list shows for a group and for a playlist's child, in seconds, as the engine
+/// worked it out for display (`shown_times`).
+struct CueShownTimes: Hashable, Sendable, Decodable {
+    let cue: ModelID
+    /// A group's length (nil: it has none).
+    let length: Double?
+    /// A playlist child's time to the next one, shown as its Post-Wait (nil: not such a child).
+    let postWait: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case cue, length
+        case postWait = "post_wait"
     }
 }
 
