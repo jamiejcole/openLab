@@ -557,17 +557,20 @@ impl CueEngine {
             Input::Each { inputs } => inputs,
             input => vec![input],
         };
+        // The answers go first, in the order they come. Counted once: a GO on thousands of sounds can
+        // come back with an answer for each.
+        let mut answers = self.waiting.iter().take_while(|w| w.answer).count();
         for input in inputs {
             match kind(&input) {
                 Kind::Turn | Kind::Stop => later.push(input),
                 Kind::Answer => {
-                    let answers = self.waiting.iter().take_while(|w| w.answer).count();
                     let answer = Waiting {
                         at: self.last_now,
                         answer: true,
                         ..self.arrived(input)
                     };
                     self.waiting.insert(answers, answer);
+                    answers += 1;
                 }
                 Kind::News => self.aside(ws, input, out),
                 Kind::All => {
