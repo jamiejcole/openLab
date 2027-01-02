@@ -24,6 +24,7 @@
     {"active_row": "1", "mouse": "drag", "at": 0.4},
     {"active_row": "1", "mouse": "release", "at": 0.4},
     {"advance": 0.5},
+    {"select": "1"},
     {"key": "p"},
     {"advance": 0.5},
     {"shot": "paused"},
