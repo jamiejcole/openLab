@@ -1946,6 +1946,17 @@ final class ScrubFlowTests: XCTestCase {
         }
         try assertLeads(1, loc("cue.previewing"))
         XCTAssertFalse(try cell(1).pauseButton.isEnabled)
+        // At the narrowest sidebar the word stays and the time left is whole.
+        wc.sidebarWidthConstraint?.constant = SidebarViewController.minWidth
+        try await play(0.1)
+        let narrow = try cell(1).times
+        let read = narrow.stringValue
+        XCTAssertTrue(read.hasPrefix(loc("cue.previewing")) && read.contains("-00:"), read)
+        XCTAssertLessThanOrEqual(
+            (read as NSString).size(withAttributes: [.font: try XCTUnwrap(narrow.font)]).width + 4,
+            narrow.frame.width, read)
+        XCTAssertFalse(read.contains(CueTime.running(store.previews[Self.id(1)]?.elapsed ?? 0)), read)
+        wc.sidebarWidthConstraint?.constant = 280
         try await scrub(1, to: 0.5)
         await soon("the preview moved") { abs((self.store.previews[Self.id(1)]?.elapsed ?? 0) - 30) < 0.4 }
         XCTAssertNotEqual(store.cueStates[Self.id(1)]?.state, .running, "the cue of the show is not started")

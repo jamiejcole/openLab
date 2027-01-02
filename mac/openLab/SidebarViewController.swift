@@ -48,6 +48,39 @@ final class ActiveCueBar: NSView {
     }
 }
 
+/// An Active Cues row's line of words and times. Where the word and both times do not fit (a long word, a
+/// narrow sidebar), it reads the word and the time left, never a time cut short.
+final class ActiveCueTimes: NSTextField {
+    private var whole = ""
+    private var brief: String?
+
+    func show(_ whole: String, brief: String?) {
+        (self.whole, self.brief) = (whole, brief)
+        fit()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        fit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        fit()
+    }
+
+    private func fit() {
+        var text = whole
+        // Only a field on screen has a width to judge by.
+        if let brief, window != nil, bounds.width > 0, let font {
+            // The field keeps 2 pt each side of its words.
+            let need = (whole as NSString).size(withAttributes: [.font: font]).width + 4
+            if need > bounds.width { text = brief }
+        }
+        if stringValue != text { stringValue = text }
+    }
+}
+
 /// One Active Cues row, as QLab lays it out: pause/resume on the left, number and name with the
 /// times below, panic on the right, a progress bar across the bottom, a colour stripe on the edge.
 /// The row's whole width is the whole of what it counts: the bar fills it, and a press off the buttons
@@ -56,7 +89,7 @@ final class ActiveCueCell: NSTableCellView {
     let pauseButton = ActiveCueButton()
     let panicButton = ActiveCueButton()
     let title = NSTextField(labelWithString: "")
-    let times = NSTextField(labelWithString: "")
+    let times = ActiveCueTimes(labelWithString: "")
     let bar = ActiveCueBar()
     let stripe = NSView()
     let line = ActiveCueScrubLine()
@@ -88,6 +121,7 @@ final class ActiveCueCell: NSTableCellView {
         title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         times.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         times.textColor = .secondaryLabelColor
+        times.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         times.setAccessibilityIdentifier(AX.activeCueTimes)
         bar.setAccessibilityElement(false)
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -1461,6 +1495,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let heldAt = held.flatMap { f in span.map { f * $0.length } }
         var leads = paused || state == .stopping || auditions || previewOnly
         var times: String?
+        var left: String?
         var fraction = 0.0
         var counts = false
         if let p = store.shownProgress(id) {
@@ -1486,6 +1521,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 (elapsed, barGone, remaining) = (0, 0, length)
             }
             times = isGroup && length == nil ? nil : Self.timesText(elapsed: elapsed, remaining: remaining)
+            left = times == nil ? nil : remaining.map { "-\(CueTime.running($0))" }
             let total = barGone + (remaining ?? 0)
             fraction = times != nil && remaining != nil && total > 0 ? min(1, barGone / total) : 0
         } else if let span, span.of == .postWait {
@@ -1493,10 +1529,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             (counts, leads) = (true, true)
             let at = heldAt ?? span.at
             times = Self.timesText(elapsed: at, remaining: span.length - at)
+            left = "-\(CueTime.running(span.length - at))"
             fraction = at / span.length
         }
-        cell.times.stringValue =
-            counts ? [leads ? label : nil, times].compactMap { $0 }.joined(separator: "  ") : label
+        let lead = leads ? label : nil
+        cell.times.show(
+            counts ? [lead, times].compactMap { $0 }.joined(separator: "  ") : label,
+            brief: lead.flatMap { word in left.map { "\(word)  \($0)" } })
         cell.bar.doubleValue = fraction
         cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
         cell.stripe.layer?.backgroundColor =

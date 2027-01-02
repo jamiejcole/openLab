@@ -1,0 +1,25 @@
+{
+  "about": "A looping sound's row, which is the pass under way, scrubbed in Show Mode.",
+  "show": "Demo",
+  "media": {"media/a.wav": 10},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"tab": "timeLoops"},
+    {"click": "time-loops-loop"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"key": "space"},
+    {"advance": 23},
+    {"click": "toggle-sidebar"},
+    {"click": "sidebar-tabs", "at": [0.75, 0.5]},
+    {"shot": "show-mode"},
+    {"active_row": "1", "mouse": "hover", "at": 0.2},
+    {"shot": "show-mode-hover"},
+    {"active_row": "1", "mouse": "press", "at": 0.2},
+    {"active_row": "1", "mouse": "drag", "at": 0.9},
+    {"shot": "show-mode-held"},
+    {"active_row": "1", "mouse": "release", "at": 0.9},
+    {"advance": 0.5},
+    {"shot": "show-mode-released"}
+  ]
+}
