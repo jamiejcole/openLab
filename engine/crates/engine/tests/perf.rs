@@ -665,6 +665,7 @@ fn performance_budgets() {
     stop_behind_edits_budget(&mut gates);
     whole_show_edit_budget(&mut gates);
     start_budget(&mut gates);
+    answers_budget(&mut gates);
     many_cues_budget(&mut gates);
     stops_behind_budget(&mut gates);
     gates.finish();
@@ -2750,9 +2751,11 @@ fn started_shows(n: u128) -> Vec<(&'static str, openlab_core::Workspace)> {
     ]
 }
 
-/// What GO on a group (or chain) of 4,200 cues takes, one message during which the control thread
-/// answers nothing else, and then a Pause All, Resume All, Panic and Stop All of what runs: each
-/// grows with the number of cues, not with its square. Measured on a fast 4-core Linux machine:
+/// What GO on a group (or chain) of 4,200 cues takes in all, and then a Pause All, Resume All, Panic and
+/// Stop All of what runs: each grows with the number of cues, not with its square. The message does one
+/// share of a big GO and the calls after it the rest, so they are timed together: a chain of a quarter of
+/// the cues is two shares, and the longer of them against all but the first of 4,200 cues' five is some 7
+/// times for work that is 4 times as much. Measured on a fast 4-core Linux machine:
 /// 15 to 30 ms for cues without sound (785 ms for a timeline of Memos when each start looked at every
 /// cue that runs and searched the show for its cue) and 65 to 90 ms for Audio cues (4.5 s), of which 256
 /// get a stream.
@@ -2768,10 +2771,14 @@ fn start_budget(gates: &mut Gates) {
         let mut s = OfflineShow::new(ws.clone(), mixer_config(), c).unwrap();
         s.settle_media();
         s.run(BLOCK * 4);
-        // The message, or the longest wake after it if that is longer: a pre-wait ends in one.
+        // The message with the calls that go on with it, or the longest wake after them if that is
+        // longer: a pre-wait ends in one.
         let mut time = |action| {
             let t = Instant::now();
             s.transport(action);
+            while s.control().is_behind() {
+                s.control_mut().tick();
+            }
             let mut took = t.elapsed();
             for _ in 0..6 {
                 s.render_only(BLOCK);
@@ -2826,6 +2833,45 @@ fn start_budget(gates: &mut Gates) {
         let stop = format!("{what}, its dearest stop");
         gates.judge_time(&stop, Gate::time(STOP_LIMIT), &stops);
     }
+}
+
+/// A GO on thousands of sounds comes back with an answer for each that could not start, all in one input,
+/// while the cue engine is still behind: taking them costs by their number, not by its square.
+fn answers_budget(gates: &mut Gates) {
+    use openlab_core::{BrokenReason, CueEngine, EngineConfig, Input, RunId};
+    /// Linear is 4, quadratic 16.
+    const SCALING: f64 = 9.0;
+    let ws = workspace((1..=100).map(|n| cue(n, CueKind::Memo)).collect());
+    let one = |answers: u64| {
+        let mut engine = CueEngine::new(EngineConfig::new(RATE, 0, 1).unwrap());
+        engine.handle(&ws, Input::Tick, 0);
+        engine.set_call_work(1);
+        let start = |cue: &Cue| Input::Start { cue: cue.id };
+        let inputs = ws.cue_lists[0].cues.iter().map(start).collect();
+        engine.handle(&ws, Input::Each { inputs }, 1);
+        assert!(engine.is_behind());
+        let inputs = (0..answers)
+            .map(|n| Input::StartFailed {
+                cue: ws.cue_lists[0].cues[0].id,
+                run: RunId(1_000_000 + n),
+                reason: BrokenReason::StreamFailed,
+            })
+            .collect();
+        let t = Instant::now();
+        engine.handle(&ws, Input::Each { inputs }, 1);
+        t.elapsed()
+    };
+    let mut took: [Vec<Duration>; 2] = Default::default();
+    let round = |[small, big]: &mut [Vec<Duration>; 2]| {
+        small.push(one(4_200));
+        big.push(one(16_800));
+    };
+    (0..RUNS).for_each(|_| round(&mut took));
+    let over = |[small, big]: &[Vec<Duration>; 2]| times_over(SCALING, big, small);
+    gates.again_in_full(&mut took, over, round);
+    let [small, big] = took;
+    let what = "16,800 answers while behind, against a quarter of them";
+    gates.judge_times(what, SCALING, &big, &small);
 }
 
 /// Every cue of a show selected and edited: the edit, following it in a copy as the OSC side does, its

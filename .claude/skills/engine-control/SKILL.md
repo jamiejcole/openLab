@@ -399,7 +399,8 @@ Every timed gate (these, the soak's and `cpu_budget.rs`'s) goes through `engine/
 | 1,000 sounds that duck each other in one GO | the same limits |
 | 2,000 Stop cues at one moment, all aimed at a list of 10,000 running cues | none cut, the same limits |
 | A list disarmed by a cue in a show of 10,550 cues, and the GO after it | < 12 ms |
-| GO on 4,200 cues (each kind of group, chains; Memos, Waits, Audio cues), one message (`start_budget`) | < 400 ms and < 9x a quarter of them; Pause All, Resume All, Panic, Stop All of them < 120 ms |
+| GO on 4,200 cues (each kind of group, chains; Memos, Waits, Audio cues), the message and the calls that go on with it (`start_budget`) | < 400 ms and < 9x a quarter of them; Pause All, Resume All, Panic, Stop All of them < 120 ms |
+| The answers to 16,800 starts that failed, given while the cue engine is behind (`answers_budget`) | < 9x a quarter of them |
 | A Stop All over OSC behind 64 of the app's edits of 200 cues each (`stop_behind_edits_budget`) | < 60 ms |
 | Every cue of a show edited at once, following it in a copy, its undo, and taking the cues out: 4 times the cues (`whole_show_edit_budget`) | < 12 times the time |
 | A stop of one cue in the middle of long work, 10,000 cues and 200 sounds (`stops_behind_budget`), also behind 2,000 waiting commands | the mixer told < 12 ms; 50 such stops < 100 ms together; longest wake < 50 ms |
