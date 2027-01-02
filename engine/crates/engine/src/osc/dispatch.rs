@@ -107,6 +107,11 @@ pub trait OscShow {
     fn new_target(&self, _id: CueId, _field: CueField, _text: &str) -> Option<Option<CueId>> {
         None
     }
+    /// The direct child of the playlist `group` that `text` names: by unique id for
+    /// [`CueField::PlaylistCurrentCueId`], else by number. `None`: no playlist, or no child of it.
+    fn playlist_child(&self, _group: CueId, _field: CueField, _text: &str) -> Option<CueId> {
+        None
+    }
     /// Whether `id`'s kind has `field` to write (a duration only on Wait, Fade and Network cues).
     fn writable(&self, _id: CueId, _field: CueField) -> bool {
         true
@@ -357,6 +362,13 @@ pub enum CueField {
     /// A playlist group's crossfade switch and its time in seconds (pp. 482-484).
     PlaylistCrossfade,
     PlaylistCrossfadeDuration,
+    /// A playlist group's loop and shuffle switches (pp. 483-485).
+    PlaylistLoop,
+    PlaylistShuffle,
+    /// The number or id of the cue a playlist group is on; writing it starts that child
+    /// (p. 482).
+    PlaylistCurrentCue,
+    PlaylistCurrentCueId,
     IsChildFlagged,
     HasFileTargets,
     HasCueTargets,
@@ -860,6 +872,10 @@ impl CueField {
             Self::IsCrossfadingOut => "isCrossfadingOut",
             Self::PlaylistCrossfade => "playlist/doCrossfade",
             Self::PlaylistCrossfadeDuration => "playlist/crossfade/duration",
+            Self::PlaylistLoop => "playlist/doLoop",
+            Self::PlaylistShuffle => "playlist/doShuffle",
+            Self::PlaylistCurrentCue => "playlist/currentCue",
+            Self::PlaylistCurrentCueId => "playlist/currentCueID",
             Self::IsChildFlagged => "isChildFlagged",
             Self::HasFileTargets => "hasFileTargets",
             Self::HasCueTargets => "hasCueTargets",
@@ -925,6 +941,8 @@ impl CueField {
                 | Self::PreservePitch
                 | Self::InfiniteLoop
                 | Self::PlaylistCrossfade
+                | Self::PlaylistLoop
+                | Self::PlaylistShuffle
         )
     }
 
@@ -1572,6 +1590,10 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::IsCrossfadingOut),
     Verb::Field(CueField::PlaylistCrossfade),
     Verb::Field(CueField::PlaylistCrossfadeDuration),
+    Verb::Field(CueField::PlaylistLoop),
+    Verb::Field(CueField::PlaylistShuffle),
+    Verb::Field(CueField::PlaylistCurrentCue),
+    Verb::Field(CueField::PlaylistCurrentCueId),
     Verb::Field(CueField::IsChildFlagged),
     Verb::Field(CueField::HasFileTargets),
     Verb::Field(CueField::HasCueTargets),
@@ -1677,6 +1699,8 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
         ["playlistCrossfadeDuration"] => {
             return Some(Verb::Field(CueField::PlaylistCrossfadeDuration));
         }
+        ["playlistLoop"] => return Some(Verb::Field(CueField::PlaylistLoop)),
+        ["playlistShuffle"] => return Some(Verb::Field(CueField::PlaylistShuffle)),
         ["level", input, output] => {
             let place = (digits(input)?, digits(output)?);
             return Some(Verb::Field(CueField::Level(Some(place))));
@@ -1763,6 +1787,10 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
             _ if verb.reads(args) => OscRight::View,
             _ if verb.moves_playhead(args) => OscRight::Control,
             _ if verb.is_live() => OscRight::Control,
+            // It starts a cue, as `playlist/next` does.
+            Verb::Field(CueField::PlaylistCurrentCue | CueField::PlaylistCurrentCueId) => {
+                OscRight::Control
+            }
             Verb::Field(CueField::Notes)
             | Verb::Step {
                 field: CueField::Notes,
@@ -2960,11 +2988,19 @@ fn cue_verb(
                 }
                 return;
             }
+            if let CueField::PlaylistCurrentCue | CueField::PlaylistCurrentCueId = field {
+                return match playlist_child(show, cue, field, args) {
+                    Some(child) => transport(out, TransportAction::PlaylistGo { cue, child }),
+                    None => bad(out),
+                };
+            }
             if let CueField::Level(_)
             | CueField::SliderLevel(_)
             | CueField::InfiniteLoop
             | CueField::PlaylistCrossfade
-            | CueField::PlaylistCrossfadeDuration = field
+            | CueField::PlaylistCrossfadeDuration
+            | CueField::PlaylistLoop
+            | CueField::PlaylistShuffle = field
             {
                 return match set_worked_out(show, cue, field, args) {
                     Some(input) => out.inputs.push(input),
@@ -3172,7 +3208,10 @@ fn set_worked_out(
 ) -> Option<OscInput> {
     let [arg] = args else { return None };
     let to = match field {
-        CueField::InfiniteLoop | CueField::PlaylistCrossfade => Setting::On(flag_arg(arg)?),
+        CueField::InfiniteLoop
+        | CueField::PlaylistCrossfade
+        | CueField::PlaylistLoop
+        | CueField::PlaylistShuffle => Setting::On(flag_arg(arg)?),
         CueField::PlaylistCrossfadeDuration => Setting::Seconds(time_arg(arg)?),
         _ => Setting::Db(level_arg(arg)?),
     };
@@ -3182,6 +3221,21 @@ fn set_worked_out(
         return Some(OscInput::Command(Box::new(command)));
     }
     Some(cue_here(cue, Verb::Field(field), args.to_vec()))
+}
+
+/// The child of the playlist `cue` that a write of its current cue names, by number or id.
+fn playlist_child(
+    show: &dyn OscShow,
+    cue: CueId,
+    field: CueField,
+    args: &[OscType],
+) -> Option<CueId> {
+    let [arg] = args else { return None };
+    let text = match field {
+        CueField::PlaylistCurrentCueId => string_arg(arg)?,
+        _ => cue_number_arg(arg)?,
+    };
+    show.playlist_child(cue, field, &text)
 }
 
 /// The longest path of a file taken.
@@ -3413,6 +3467,10 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         | CueField::InfiniteLoop
         | CueField::PlaylistCrossfade
         | CueField::PlaylistCrossfadeDuration
+        | CueField::PlaylistLoop
+        | CueField::PlaylistShuffle
+        | CueField::PlaylistCurrentCue
+        | CueField::PlaylistCurrentCueId
         | CueField::Level(_)
         | CueField::SliderLevel(_)
         // Not one argument: above.

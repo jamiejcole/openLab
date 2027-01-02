@@ -106,6 +106,8 @@ pub struct CueEngine {
     played: BTreeSet<CueId>,
     /// Each Playlist group's next child, as last reported (`playlist_mark.rs`).
     playlist_marks: BTreeMap<CueId, CueId>,
+    /// The child each Playlist group is on, as the same pass finds it.
+    playlist_currents: BTreeMap<CueId, CueId>,
     marks_near: playlist_mark::MarksNear,
     /// Output patches' live levels, set by Fade cues aimed at them (`patch_fade.rs`).
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
@@ -328,6 +330,7 @@ impl CueEngine {
             random_cycles: BTreeMap::new(),
             played: BTreeSet::new(),
             playlist_marks: BTreeMap::new(),
+            playlist_currents: BTreeMap::new(),
             marks_near: playlist_mark::MarksNear::default(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
@@ -917,6 +920,11 @@ impl CueEngine {
             Input::PlaylistSkip { cue, back } => {
                 if self.known(cue, cx) {
                     self.skip_asked(cue, back, cx);
+                }
+            }
+            Input::PlaylistGo { cue, child } => {
+                if self.known(cue, cx) && self.known(child, cx) {
+                    self.playlist_go(cue, child, cx);
                 }
             }
             Input::TriggerReleased { cue } => {

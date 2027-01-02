@@ -128,6 +128,8 @@ pub const OSC_DICTIONARY_SWITCHES: &[&str] = &[
     "preservePitch",
     "infiniteLoop",
     "playlist/doCrossfade",
+    "playlist/doLoop",
+    "playlist/doShuffle",
 ];
 
 /// A workspace action a custom OSC address or a workspace MIDI control can run.

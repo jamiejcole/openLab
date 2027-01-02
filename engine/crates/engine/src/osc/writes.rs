@@ -30,6 +30,20 @@ pub fn new_target(ws: &Workspace, id: CueId, field: CueField, text: &str) -> Opt
     (!openlab_core::target_refused(cue, target)).then_some(Some(target.id()))
 }
 
+/// [`OscShow::playlist_child`](super::OscShow::playlist_child).
+pub fn playlist_child(ws: &Workspace, group: CueId, field: CueField, text: &str) -> Option<CueId> {
+    let cue = ws.find_cue(group)?;
+    playlist_switches(&cue.kind)?;
+    let mut children = cue.children().iter();
+    let child = if field == CueField::PlaylistCurrentCueId {
+        let id = CueId(super::dispatch::cue_uuid(text)?);
+        children.find(|c| c.id == id)
+    } else {
+        children.find(|c| c.number.as_deref() == Some(text))
+    };
+    child.map(|c| c.id)
+}
+
 /// [`OscShow::writable`](super::OscShow::writable).
 pub fn writable(ws: &Workspace, id: CueId, field: CueField) -> bool {
     ws.find_cue(id).is_some_and(|cue| takes(ws, cue, field))
@@ -81,8 +95,12 @@ pub fn takes(ws: &Workspace, cue: &Cue, field: CueField) -> bool {
             matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
         }
         CueField::Rate | CueField::PreservePitch => cue.kind.playback_rate().is_some(),
-        CueField::PlaylistCrossfade | CueField::PlaylistCrossfadeDuration => {
-            playlist_crossfade(&cue.kind).is_some()
+        CueField::PlaylistCrossfade
+        | CueField::PlaylistCrossfadeDuration
+        | CueField::PlaylistCurrentCue
+        | CueField::PlaylistCurrentCueId => playlist_crossfade(&cue.kind).is_some(),
+        CueField::PlaylistLoop | CueField::PlaylistShuffle => {
+            playlist_switches(&cue.kind).is_some()
         }
         _ => true,
     }
@@ -96,6 +114,17 @@ fn playlist_crossfade(kind: &CueKind) -> Option<&PlaylistCrossfade> {
             crossfade,
             ..
         } => Some(crossfade),
+        _ => None,
+    }
+}
+
+/// The loop and shuffle switches of a playlist group; `None` for any other cue.
+fn playlist_switches(kind: &CueKind) -> Option<(bool, bool)> {
+    match kind {
+        CueKind::Group {
+            mode: GroupMode::Playlist { loop_, shuffle },
+            ..
+        } => Some((*loop_, *shuffle)),
         _ => None,
     }
 }
@@ -329,6 +358,16 @@ pub fn worked_out(ws: &Workspace, id: CueId, field: CueField, to: Setting) -> Op
         }
         return Some(CueProperty::Crossfade { value });
     }
+    if let CueField::PlaylistLoop | CueField::PlaylistShuffle = field {
+        let (mut loop_, mut shuffle) = playlist_switches(kind)?;
+        match (field, to) {
+            (CueField::PlaylistLoop, Setting::On(on)) => loop_ = on,
+            (CueField::PlaylistShuffle, Setting::On(on)) => shuffle = on,
+            _ => return None,
+        }
+        let value = GroupMode::Playlist { loop_, shuffle };
+        return Some(CueProperty::GroupMode { value });
+    }
     let (key, value) = match (field, to) {
         (CueField::InfiniteLoop, Setting::On(on)) => {
             let count = match (own_loop(kind)?, on) {
@@ -443,6 +482,8 @@ pub fn switch(ws: &Workspace, cue: &Cue, field: CueField) -> Option<bool> {
         },
         CueField::InfiniteLoop => own_loop(&cue.kind)? == PlayCount::Endless,
         CueField::PlaylistCrossfade => playlist_crossfade(&cue.kind)?.on,
+        CueField::PlaylistLoop => playlist_switches(&cue.kind)?.0,
+        CueField::PlaylistShuffle => playlist_switches(&cue.kind)?.1,
         _ => return None,
     })
 }

@@ -79,6 +79,12 @@ pub(crate) fn before_stop(action: &TransportAction, stopped: &Stopped<'_>) -> Be
         {
             Before::Meant
         }
+        // It starts the child, so a stop of either was sent after it.
+        TransportAction::PlaylistGo { cue, child }
+            if stopped.touches(*cue) || stopped.touches(*child) =>
+        {
+            Before::Meant
+        }
         TransportAction::GoFrom { cue, .. }
         | TransportAction::GoSeen {
             cue: Some(cue),
@@ -119,6 +125,7 @@ pub(crate) fn may_start(action: &TransportAction) -> bool {
         | TransportAction::Preview { .. }
         | TransportAction::PlaylistNext { .. }
         | TransportAction::PlaylistPrevious { .. }
+        | TransportAction::PlaylistGo { .. }
         | TransportAction::TriggerReleased { .. }
         | TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }
@@ -182,5 +189,14 @@ mod tests {
         assert!(may_start(&next) && may_start(&back));
         assert_eq!(of(&next, stop()), Before::Meant);
         assert_eq!(of(&back, stop()), Before::Meant);
+        // Setting the cue a playlist is on starts it too.
+        let child = CueId(uuid(2));
+        let go = TransportAction::PlaylistGo { cue, child };
+        assert!(may_start(&go));
+        assert_eq!(of(&go, stop()), Before::Meant);
+        assert_eq!(
+            of(&go, TransportAction::HardStop { cue: child }),
+            Before::Meant
+        );
     }
 }

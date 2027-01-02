@@ -3340,6 +3340,17 @@ impl Run {
                 }),
             },
             4 => Input::Pause { cue: target },
+            // A cue inside a group: told as the one its playlist is on (any other group ignores it).
+            5 if s.b % 2 == 1 => match groups_around(&self.ws.cue_lists[0].cues, target).last() {
+                Some(&group) => {
+                    kind = Kind::Operator { trigger: true };
+                    Input::PlaylistGo {
+                        cue: group,
+                        child: target,
+                    }
+                }
+                None => Input::Resume { cue: target },
+            },
             5 => Input::Resume { cue: target },
             6 => Input::Load {
                 cue: target,

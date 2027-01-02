@@ -751,6 +751,110 @@ fn a_playlist_is_moved_on_and_back_without_a_second_trigger() {
     assert_eq!(rig.state(1), CueState::Idle);
 }
 
+/// A remote setting the cue a playlist is on (QLab 5.6.5, measured): a stopped one starts there at
+/// once, without its pre-wait; a playing one starts the cue and, with no crossfade, lets the other
+/// play on; a paused one resumes on it. What would not play, or still plays from before, is left.
+#[test]
+fn a_playlist_goes_to_the_child_it_is_told() {
+    let to = |child| Input::PlaylistGo {
+        cue: id(1),
+        child: id(child),
+    };
+    let ignored = |n, state| {
+        vec![Action::Warning(EngineWarning::TriggerIgnored {
+            cue: id(n),
+            state,
+        })]
+    };
+    let mut off = sound(14);
+    off.armed = false;
+    let children = vec![sound(11), sound(12), sound(13), off];
+    let mut group = grp(1, playlist(false), children);
+    group.pre_wait = 5.0;
+    let mut rig = Rig::panicking(vec![group, sound(20)]);
+    let current = |rig: &Rig| rig.engine.current_in_playlist(id(1));
+    assert_eq!(current(&rig), None);
+    assert_eq!(playing(&rig.at(0, to(12))), vec![id(12)]);
+    assert_eq!(current(&rig), Some(id(12)));
+    // Already there; not a child; disarmed: nothing changes.
+    assert_eq!(playing(&rig.at(100, to(12))), vec![]);
+    assert_eq!(rig.at(110, to(20)), ignored(20, CueState::Idle));
+    assert_eq!(rig.at(120, to(14)), ignored(14, CueState::Idle));
+    let moved = rig.at(200, to(11));
+    assert_eq!(playing(&moved), vec![id(11)]);
+    assert_eq!(rig.state(12), CueState::Running, "no crossfade: it goes on");
+    assert_eq!(current(&rig), Some(id(11)));
+    // The one left behind still plays.
+    assert_eq!(rig.at(300, to(12)), ignored(12, CueState::Running));
+    rig.at(400, Input::Pause { cue: id(1) });
+    assert_eq!(current(&rig), Some(id(11)), "paused");
+    let moved = rig.at(500, to(13));
+    assert_eq!(playing(&moved), vec![id(13)]);
+    assert_eq!(rig.state(11), CueState::Idle, "the paused one stops");
+    assert_eq!(rig.state(1), CueState::Running);
+    rig.at(600, Input::HardStop { cue: id(1) });
+    assert_eq!(current(&rig), None);
+    // In its pre-wait: left alone.
+    rig.start(700, 1);
+    assert_eq!(rig.at(800, to(12)), ignored(1, CueState::PreWaiting));
+    rig.at(900, Input::HardStop { cue: id(1) });
+    // Loaded: it stands before its first child, and starts at the one told.
+    rig.at(
+        1000,
+        Input::Load {
+            cue: id(1),
+            time: 0.0,
+        },
+    );
+    assert_eq!(current(&rig), Some(id(11)), "loaded");
+    assert_eq!(playing(&rig.at(1100, to(13))), vec![id(13)]);
+    assert_eq!(rig.state(11), CueState::Idle);
+}
+
+/// Shuffled, a pass begun by setting the cue opens with it and plays the others once each; a
+/// running pass goes on in its order from it. One that only auditions is told there.
+#[test]
+fn a_shuffled_or_auditioned_playlist_goes_to_the_child_it_is_told() {
+    let to = |child| Input::PlaylistGo {
+        cue: id(1),
+        child: id(child),
+    };
+    let children = vec![sound(11), sound(12), sound(13)];
+    let shuffled = GroupMode::Playlist {
+        loop_: false,
+        shuffle: true,
+    };
+    let mut rig = Rig::panicking(vec![grp(1, shuffled, children.clone())]);
+    let mut played = playing(&rig.at(0, to(12)));
+    assert_eq!(played, vec![id(12)]);
+    for at in [100, 200] {
+        played.extend(playing(&rig.at(
+            at,
+            Input::PlaylistSkip {
+                cue: id(1),
+                back: false,
+            },
+        )));
+    }
+    played.sort_unstable();
+    assert_eq!(played, vec![id(11), id(12), id(13)]);
+
+    let mut rig = Rig::panicking(vec![grp(1, playlist(false), children)]);
+    rig.at(0, Input::AuditionStart { cue: id(1) });
+    let out = rig.at(100, to(13));
+    let auditions = out.iter().filter_map(|a| match a {
+        Action::Audition { action, .. } => Some((**action).clone()),
+        _ => None,
+    });
+    assert_eq!(playing(&auditions.collect::<Vec<_>>()), vec![id(13)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert_eq!(rig.engine.current_in_playlist(id(1)), Some(id(13)));
+    assert_eq!(
+        rig.engine.playlist_currents().collect::<Vec<_>>(),
+        vec![(id(1), id(13))]
+    );
+}
+
 #[test]
 fn a_restarted_current_child_keeps_its_place_in_the_playlist() {
     let group = grp(

@@ -410,6 +410,8 @@ pub(super) struct GroupRun {
     /// was in flight): the playlist moves on when the group resumes.
     pub advance: bool,
     pub playlist: Option<PlaylistRun>,
+    /// The child its action starts with, not its first ([`super::CueEngine::playlist_go`]).
+    pub begin: Option<CueId>,
     /// What the load it started from settled ([`Loaded::aim`]).
     pub aim: Option<Box<Aim>>,
     /// The sample of the last "play next/previous" second trigger: at most one per sample.

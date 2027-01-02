@@ -56,6 +56,8 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// Starts the next child of a playing playlist, or the one before, with its crossfade.
     case playlistNext(cue: ModelID)
     case playlistPrevious(cue: ModelID)
+    /// Makes `child` the cue the playlist is on: it starts at once.
+    case playlistGo(cue: ModelID, child: ModelID)
     /// Starts a cue list (a GO on it, the active list unchanged) or cart (its cues load) itself, as its
     /// own triggers do.
     case startList(list: ModelID)
@@ -101,7 +103,7 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// would play on. (A resume, a seek or a key let go finds nothing left to act on.)
     var starts: Bool {
         switch self {
-        case .go, .goFrom, .goSeen, .start, .startList, .preview: return true
+        case .go, .goFrom, .goSeen, .start, .startList, .preview, .playlistGo: return true
         case .batch(let actions): return actions.contains(where: \.starts)
         case .panic, .panicOver, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber,
             .playheadNext, .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop,
@@ -145,6 +147,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
         case .playlistNext(let c): return ("playlist_next", [("cue", c)])
         case .playlistPrevious(let c): return ("playlist_previous", [("cue", c)])
+        case .playlistGo(let c, let child): return ("playlist_go", [("cue", c), ("child", child)])
         case .startList(let l): return ("start_list", [("list", l)])
         case .listTriggerReleased(let l): return ("list_trigger_released", [("list", l)])
         case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
@@ -195,6 +198,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "trigger_released": self = .triggerReleased(cue: try cue())
         case "playlist_next": self = .playlistNext(cue: try cue())
         case "playlist_previous": self = .playlistPrevious(cue: try cue())
+        case "playlist_go":
+            self = .playlistGo(cue: try cue(), child: try c.decode(ModelID.self, forKey: "child"))
         case "start_list": self = .startList(list: try list())
         case "list_trigger_released": self = .listTriggerReleased(list: try list())
         case "preview": self = .preview(cue: try cue(), audition: try audition())

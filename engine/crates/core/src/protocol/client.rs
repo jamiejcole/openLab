@@ -276,6 +276,12 @@ pub enum TransportAction {
     PlaylistPrevious {
         cue: CueId,
     },
+    /// Makes `child` the cue the playlist group `cue` is on: it starts at once, with the
+    /// crossfade, also in a playlist that does not run.
+    PlaylistGo {
+        cue: CueId,
+        child: CueId,
+    },
     /// The hotkey or MIDI key that triggered the cue went up (second trigger on release).
     TriggerReleased {
         cue: CueId,
@@ -355,6 +361,7 @@ impl TransportAction {
             | Self::RevertFade { .. }
             | Self::PlaylistNext { .. }
             | Self::PlaylistPrevious { .. }
+            | Self::PlaylistGo { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
         }

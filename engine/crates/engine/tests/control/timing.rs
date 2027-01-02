@@ -29,7 +29,7 @@ use openlab_engine::control::MAX_WAIT;
 use openlab_engine::control::MIN_STALL_WAIT;
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{Inbox, reply_channel};
-use openlab_engine::net::{Mirror, MirrorShow};
+use openlab_engine::net::{Followed, Mirror, MirrorShow, OscConfig, OscServer, TapSlot};
 use openlab_engine::osc::{Osc, OscInput, OverrideSwitch};
 
 #[test]
@@ -2004,7 +2004,27 @@ fn say(
     address: &str,
     args: &[rosc::OscType],
 ) -> Result<Vec<serde_json::Value>, ()> {
-    let copy = Mirror::from_snapshot(s.control().snapshot());
+    say_to(s, None, address, args)
+}
+
+/// [`say`]; `server`: the OSC server of the show, whose copy also reads what the control loop
+/// publishes beside its messages.
+fn say_to(
+    s: &mut OfflineShow,
+    server: Option<&OscServer>,
+    address: &str,
+    args: &[rosc::OscType],
+) -> Result<Vec<serde_json::Value>, ()> {
+    let mut copy = Mirror::from_snapshot(s.control().snapshot());
+    if let Some(server) = server {
+        copy.follow(Followed {
+            doc: DocId(0),
+            progress: Default::default(),
+            overrides_off: Default::default(),
+            go_windows: Default::default(),
+            playlist_currents: server.playlist_currents(),
+        });
+    }
     let message = rosc::OscPacket::Message(rosc::OscMessage {
         addr: address.to_owned(),
         args: args.to_vec(),
@@ -2224,5 +2244,282 @@ fn panic_stop_and_load_mid_crossfade_of_pictures() {
             "{t}"
         );
         assert!((b.left(t) - s_curve(t, at, SEC)).abs() < 1e-3, "{t}");
+    }
+}
+
+/// [`abc`] with no crossfade unless `edit` turns it on.
+fn cuts(edit: impl FnOnce(&mut Cue)) -> OfflineShow {
+    abc(|p| {
+        crossfade_mut(p).on = false;
+        edit(p);
+    })
+}
+
+fn switches(s: &OfflineShow) -> (bool, bool) {
+    match &s.control().workspace().find_cue(id(1)).unwrap().kind {
+        CueKind::Group {
+            mode: GroupMode::Playlist { loop_, shuffle },
+            ..
+        } => (*loop_, *shuffle),
+        other => panic!("no playlist: {other:?}"),
+    }
+}
+
+/// Writing `address` ticks the box `pick` takes, as one undo step, and with no argument reads it.
+fn ticks_a_box(address: &str, pick: fn((bool, bool)) -> bool) {
+    use rosc::OscType::Int;
+    let mut s = cuts(|_| ());
+    let read = |s: &mut OfflineShow| say(s, address, &[]).unwrap().remove(0);
+    assert_eq!(read(&mut s), serde_json::json!(false));
+    say(&mut s, address, &[Int(1)]).unwrap();
+    assert!(pick(switches(&s)));
+    assert_eq!(read(&mut s), serde_json::json!(true));
+    let undo = s.request_id();
+    s.send(ClientMessage::Undo { id: undo });
+    assert_eq!(switches(&s), (false, false), "one step takes it back");
+}
+
+#[test]
+fn osc_ticks_a_playlists_loop_box_with_one_undo_step() {
+    ticks_a_box("/cue/1/playlist/doLoop", |(loop_, _)| loop_);
+}
+
+#[test]
+fn osc_ticks_a_playlists_shuffle_box_with_one_undo_step() {
+    ticks_a_box("/cue/1/playlist/doShuffle", |(_, shuffle)| shuffle);
+}
+
+#[test]
+fn osc_toggle_flips_a_playlists_loop_and_shuffle() {
+    use rosc::OscType::String;
+    let mut s = cuts(|_| ());
+    say(&mut s, "/cue/1/playlist/doLoop/toggle", &[]).unwrap();
+    assert_eq!(switches(&s), (true, false));
+    say(
+        &mut s,
+        "/cue/1/playlist/doShuffle",
+        &[String("toggle".into())],
+    )
+    .unwrap();
+    assert_eq!(switches(&s), (true, true));
+    say(&mut s, "/cue/1/playlist/doLoop", &[String("toggle".into())]).unwrap();
+    say(&mut s, "/cue/1/playlist/doShuffle/toggle", &[]).unwrap();
+    assert_eq!(switches(&s), (false, false));
+}
+
+#[test]
+fn osc_takes_the_older_spellings_of_loop_and_shuffle() {
+    use rosc::OscType::Int;
+    let mut s = cuts(|_| ());
+    say(&mut s, "/cue/1/playlistLoop", &[Int(1)]).unwrap();
+    say(&mut s, "/cue/1/playlistShuffle", &[Int(1)]).unwrap();
+    assert_eq!(switches(&s), (true, true));
+    say(&mut s, "/cue/1/playlistLoop/toggle", &[]).unwrap();
+    let read = say(&mut s, "/cue/1/playlistShuffle", &[]).unwrap();
+    assert_eq!(read, [serde_json::json!(true)]);
+    assert_eq!(switches(&s), (false, true));
+}
+
+#[test]
+fn a_playlist_playing_follows_the_loop_and_shuffle_set_over_osc() {
+    use rosc::OscType::Int;
+    // On before the last child ends: it goes round. Off: it ends after the last.
+    let mut s = cuts(|_| ());
+    let at = go(&mut s);
+    until(&mut s, at + 25 * SEC);
+    say(&mut s, "/cue/1/playlist/doLoop", &[Int(1)]).unwrap();
+    until(&mut s, at + 31 * SEC);
+    assert_eq!(state(&s, 10), CueState::Running, "round again");
+    until(&mut s, at + 55 * SEC);
+    say(&mut s, "/cue/1/playlist/doLoop", &[Int(0)]).unwrap();
+    until(&mut s, at + 61 * SEC);
+    assert_eq!(state(&s, 1), CueState::Idle);
+    assert_eq!(state(&s, 10), CueState::Idle);
+
+    // Shuffle on while it plays: as the inspector's box, child by child.
+    let heard = |by_osc: bool| {
+        let mut s = cuts(|_| ());
+        let at = go(&mut s);
+        until(&mut s, at + 5 * SEC);
+        if by_osc {
+            say(&mut s, "/cue/1/playlist/doShuffle", &[Int(1)]).unwrap();
+        } else {
+            let value = GroupMode::Playlist {
+                loop_: false,
+                shuffle: true,
+            };
+            set(&mut s, 1, CueProperty::GroupMode { value });
+        }
+        (1..6)
+            .map(|n| {
+                until(&mut s, at + (5 + 5 * n) * SEC);
+                [1, 10, 11, 12].map(|c| state(&s, c))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(heard(true), heard(false));
+}
+
+/// A show whose OSC server the control loop publishes to, with [`abc`]'s cues.
+fn remote(edit: impl FnOnce(&mut Cue)) -> (OfflineShow, std::sync::Arc<OscServer>) {
+    let (inbox, _rx) = crossbeam_channel::unbounded();
+    let bind = std::net::Ipv4Addr::LOCALHOST.into();
+    let listen = OscConfig {
+        bind,
+        port: 0,
+        ..OscConfig::default()
+    };
+    let server = OscServer::start(listen, inbox, TapSlot::default());
+    let children = vec![
+        tone(10, 10, 0.5, 0),
+        tone(11, 10, 0.5, 1),
+        tone(12, 10, 0.5, 0),
+    ];
+    let mut playlist = blended(false, false, children);
+    playlist.continue_mode = ContinueMode::AutoFollow;
+    edit(&mut playlist);
+    let ws = workspace(vec![playlist, tone(2, 2, 0.1, 1)]);
+    let mut c = config(&ws);
+    c.osc = Some(server.clone());
+    let mut s = show_with(ws, c);
+    s.run(4 * BLOCK);
+    (s, server)
+}
+
+/// The number and the id `/cue/1/playlist/currentCue` and `currentCueID` answer.
+fn on_cue(s: &mut OfflineShow, server: &OscServer) -> (String, String) {
+    let mut read = |address: &str| {
+        let value = say_to(s, Some(server), address, &[]).unwrap().remove(0);
+        value.as_str().unwrap().to_owned()
+    };
+    (
+        read("/cue/1/playlist/currentCue"),
+        read("/cue/1/playlist/currentCueID"),
+    )
+}
+
+fn child(number: &str) -> (String, String) {
+    let n: u128 = number.parse().unwrap();
+    (
+        number.to_owned(),
+        id(n).0.hyphenated().to_string().to_uppercase(),
+    )
+}
+
+#[test]
+fn osc_answers_the_cue_a_playlist_is_on() {
+    let (mut s, server) = remote(|_| ());
+    let none = ("none".to_owned(), "none".to_owned());
+    assert_eq!(on_cue(&mut s, &server), none, "never played");
+    let at = go(&mut s);
+    until(&mut s, at + 2 * SEC);
+    assert_eq!(on_cue(&mut s, &server), child("10"), "playing");
+    say(&mut s, "/cue/1/pause", &[]).unwrap();
+    s.run(SEC);
+    assert_eq!(on_cue(&mut s, &server), child("10"), "paused");
+    say(&mut s, "/cue/1/resume", &[]).unwrap();
+    // A falls and B rises from about 7 s of A, 1 s later for the pause.
+    until(&mut s, at + 10 * SEC);
+    assert_eq!(state(&s, 10), CueState::Running);
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(on_cue(&mut s, &server), child("11"), "in a crossfade");
+    say(&mut s, "/cue/1/stop", &[]).unwrap();
+    s.run(SEC);
+    assert_eq!(on_cue(&mut s, &server), none, "stopped in the middle");
+    say(&mut s, "/cue/1/load", &[]).unwrap();
+    s.run(4 * BLOCK);
+    assert_eq!(on_cue(&mut s, &server), child("10"), "loaded");
+    say(&mut s, "/cue/1/reset", &[]).unwrap();
+    let at = go(&mut s);
+    until(&mut s, at + 30 * SEC);
+    assert_eq!(on_cue(&mut s, &server), none, "played to its end");
+}
+
+#[test]
+fn osc_sets_the_cue_of_a_playing_and_a_stopped_playlist() {
+    use rosc::OscType::{Int, String};
+    let set_number = "/cue/1/playlist/currentCue";
+    // Stopped: it starts there at once, without the playlist's pre-wait.
+    let (mut s, server) = remote(|p| p.pre_wait = 5.0);
+    say(&mut s, set_number, &[String("11".into())]).unwrap();
+    s.run(4 * BLOCK);
+    assert_eq!(state(&s, 1), CueState::Running);
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(state(&s, 10), CueState::Idle);
+    assert_eq!(on_cue(&mut s, &server), child("11"));
+    // Playing, with the crossfade: the one it was on falls.
+    s.run(4 * SEC);
+    say(&mut s, set_number, &[Int(10)]).unwrap();
+    s.run(SEC);
+    assert!(is_out(&s, 11) && !is_out(&s, 10));
+    assert_eq!(on_cue(&mut s, &server), child("10"));
+    s.run(X);
+    assert_eq!(state(&s, 11), CueState::Idle);
+    // By id; with no crossfade the one it was on plays on, and the playlist goes on from the new.
+    let (mut s, server) = remote(|p| crossfade_mut(p).on = false);
+    let at = go(&mut s);
+    until(&mut s, at + 2 * SEC);
+    let by_id = "/cue/1/playlist/currentCueID";
+    say(&mut s, by_id, &[String(child("11").1)]).unwrap();
+    s.run(SEC);
+    assert_eq!(state(&s, 10), CueState::Running);
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(on_cue(&mut s, &server), child("11"));
+    // Paused: it resumes on the new child.
+    say(&mut s, "/cue/1/pause", &[]).unwrap();
+    s.run(SEC);
+    say(&mut s, set_number, &[String("12".into())]).unwrap();
+    s.run(SEC);
+    assert_eq!(state(&s, 1), CueState::Running);
+    assert_eq!(state(&s, 12), CueState::Running);
+    assert_eq!(state(&s, 11), CueState::Idle);
+}
+
+#[test]
+fn osc_refuses_the_playlist_addresses_it_cannot_take() {
+    use rosc::OscType::{Float, Int, String};
+    let mut s = cuts(|_| ());
+    let at = go(&mut s);
+    until(&mut s, at + 2 * SEC);
+    let before = (switches(&s), [10, 11, 12, 2].map(|c| state(&s, c)));
+    let number = "/cue/1/playlist/currentCue";
+    // Not a child, not a cue, nothing, and more than one thing.
+    for args in [
+        vec![String("2".into())],
+        vec![String("1".into())],
+        vec![String("zz".into())],
+        vec![String("none".into())],
+        vec![String("".into())],
+        vec![Float(11.5)],
+        vec![Int(11), Int(12)],
+    ] {
+        assert_eq!(say(&mut s, number, &args), Err(()), "{args:?}");
+    }
+    let by_id = "/cue/1/playlist/currentCueID";
+    let lower = id(11).0.hyphenated().to_string() + "x";
+    assert_eq!(say(&mut s, by_id, &[String(lower)]), Err(()));
+    assert_eq!(say(&mut s, by_id, &[String("11".into())]), Err(()));
+    assert_eq!(say(&mut s, "/cue/1/playlist/doLoop", &[Int(7)]), Err(()));
+    assert_eq!(
+        before,
+        (switches(&s), [10, 11, 12, 2].map(|c| state(&s, c)))
+    );
+    // Any other cue, and a group of another mode.
+    let mut timeline = cuts(|p| {
+        if let CueKind::Group { mode, .. } = &mut p.kind {
+            *mode = GroupMode::Timeline;
+        }
+    });
+    for (s, cue) in [(&mut s, 10), (&mut timeline, 1)] {
+        for word in ["doLoop", "doShuffle", "currentCue", "currentCueID"] {
+            let address = format!("/cue/{cue}/playlist/{word}");
+            assert_eq!(say(s, &address, &[]), Err(()), "{address}");
+            assert_eq!(
+                say(s, &address, &[String("11".into())]),
+                Err(()),
+                "{address}"
+            );
+            assert_eq!(say(s, &address, &[Int(1)]), Err(()), "{address}");
+        }
     }
 }

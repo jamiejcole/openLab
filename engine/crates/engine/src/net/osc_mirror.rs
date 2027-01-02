@@ -158,6 +158,27 @@ pub struct Followed {
     /// The Override Controls switches that are off, a bit each.
     pub overrides_off: Arc<AtomicU16>,
     pub go_windows: Arc<GoWindows>,
+    pub playlist_currents: Arc<PlaylistCurrents>,
+}
+
+/// The cue each playlist group of each doc is on, as the control loop says.
+#[derive(Debug, Default)]
+pub struct PlaylistCurrents(Mutex<HashMap<DocId, HashMap<CueId, CueId>>>);
+
+impl PlaylistCurrents {
+    /// All of `doc`'s, `current` being (group, child); empty: none, or the doc closed.
+    pub fn set(&self, doc: DocId, current: impl Iterator<Item = (CueId, CueId)>) {
+        let current: HashMap<CueId, CueId> = current.collect();
+        let mut docs = crate::lock(&self.0);
+        match current.is_empty() {
+            true => docs.remove(&doc),
+            false => docs.insert(doc, current),
+        };
+    }
+
+    fn get(&self, doc: DocId, group: CueId) -> Option<CueId> {
+        crate::lock(&self.0).get(&doc)?.get(&group).copied()
+    }
 }
 
 /// When double-GO protection of each doc ends, as the control loop says.
@@ -278,6 +299,12 @@ impl Mirror {
             windows: HashSet::new(),
             video: None,
         }
+    }
+
+    /// The child the playlist `group` is on.
+    fn playlist_current(&self, group: CueId) -> Option<CueId> {
+        let live = self.live.as_ref()?;
+        live.playlist_currents.get(live.doc, group)
     }
 
     /// The model revision the copy is at.
@@ -956,6 +983,18 @@ impl MirrorShow<'_> {
             CueField::IsOverridden => json!(self.0.is_overridden(cue)),
             CueField::IsTailingOut => json!(self.0.tailing.contains(&id)),
             CueField::IsCrossfadingOut => json!(self.0.falling.contains(&id)),
+            CueField::PlaylistCurrentCue | CueField::PlaylistCurrentCueId => {
+                if !writes::writable(&self.0.workspace, id, field) {
+                    return None;
+                }
+                let current = self.0.playlist_current(id);
+                let current = current.and_then(|c| self.0.workspace.find_cue(c));
+                json!(match (current, field) {
+                    (None, _) => "none".to_owned(),
+                    (Some(child), CueField::PlaylistCurrentCueId) => upper(child.id),
+                    (Some(child), _) => child.number.clone().unwrap_or_default(),
+                })
+            }
             CueField::IsNextInPlaylist => {
                 json!(self.0.playlist_next.values().any(|next| *next == id))
             }
@@ -1250,6 +1289,10 @@ impl OscShow for MirrorShow<'_> {
 
     fn osc_capture(&self) -> Option<u64> {
         self.0.document.osc_capture
+    }
+
+    fn playlist_child(&self, group: CueId, field: CueField, text: &str) -> Option<CueId> {
+        writes::playlist_child(&self.0.workspace, group, field, text)
     }
 
     fn new_target(&self, id: CueId, field: CueField, text: &str) -> Option<Option<CueId>> {
@@ -2163,6 +2206,7 @@ mod tests {
             progress: Arc::default(),
             overrides_off: off.clone(),
             go_windows: Arc::default(),
+            playlist_currents: Arc::default(),
         });
         let is = |m: &Mirror, n, field| {
             MirrorShow(m).cue_property(cue_id(n), field) == Some(json!(true))
@@ -2222,6 +2266,7 @@ mod tests {
             progress: progress.clone(),
             overrides_off: Arc::default(),
             go_windows: Arc::default(),
+            playlist_currents: Arc::default(),
         });
         let read = |m: &Mirror, n, field| {
             let value = MirrorShow(m).cue_property(cue_id(n), field);
@@ -2285,6 +2330,7 @@ mod tests {
             progress: progress.clone(),
             overrides_off: Arc::default(),
             go_windows: Arc::default(),
+            playlist_currents: Arc::default(),
         });
         let read = |m: &Mirror, field| {
             let value = MirrorShow(m).cue_property(cue_id(1), field);

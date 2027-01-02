@@ -143,6 +143,10 @@ impl OscShow for Standing<'_, '_> {
         }))
     }
 
+    fn playlist_child(&self, group: CueId, field: CueField, text: &str) -> Option<CueId> {
+        writes::playlist_child(self.0.doc.model.ws(), group, field, text)
+    }
+
     fn new_target(&self, id: CueId, field: CueField, text: &str) -> Option<Option<CueId>> {
         writes::new_target(self.0.doc.model.ws(), id, field, text)
     }
