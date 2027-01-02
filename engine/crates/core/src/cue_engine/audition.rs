@@ -464,7 +464,9 @@ impl CueEngine {
             // A cue playing in the show is moved there, also while its audition fades out; one that
             // only auditions, in its audition. One at rest is loaded for the show. Its preview is
             // moved wherever it plays.
-            Input::Seek { cue, .. } if self.shows_audition(cue) => (Input::Tick, input),
+            Input::Seek { cue, .. } | Input::Scrub { cue, .. } if self.shows_audition(cue) => {
+                (Input::Tick, input)
+            }
             // A playlist that only auditions is moved on there.
             Input::PlaylistSkip { cue, .. } | Input::PlaylistGo { cue, .. }
                 if self.shows_audition(cue) =>
@@ -473,6 +475,15 @@ impl CueEngine {
             }
             Input::Seek { cue, .. } if side.is_some_and(|a| a.own_preview(cue)) => {
                 (input.clone(), input)
+            }
+            // What its row shows is moved, and nothing else: what runs in the show, a preview
+            // there, or the audition's.
+            Input::Scrub { cue, .. }
+                if !self.counts(cue, self.state(cue))
+                    && !self.own_preview(cue)
+                    && side.is_some_and(|a| a.own_preview(cue)) =>
+            {
+                (Input::Tick, input)
             }
             // The last run of the Fade was an audition (`prepare` forgets one that has run in the
             // show since).
@@ -517,6 +528,7 @@ impl CueEngine {
             | Input::Resume { .. }
             | Input::Load { .. }
             | Input::Seek { .. }
+            | Input::Scrub { .. }
             | Input::PlaylistSkip { .. }
             | Input::PlaylistGo { .. }
             | Input::Reset { .. }

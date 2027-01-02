@@ -130,6 +130,15 @@ impl Engine {
     }
 }
 
+/// The times of the cues that are active, as the lists of active cues show them.
+pub(super) struct Rows {
+    /// The actions of the show's cues.
+    pub items: Vec<ProgressItem>,
+    pub waits: Vec<WaitProgress>,
+    /// The previews and auditions of cues `items` has nothing of.
+    pub previews: Vec<ProgressItem>,
+}
+
 impl DocCx<'_> {
     /// Progress and meters, each at most [`REPORT_HZ`] in sample time; reconciliation of lost
     /// voice ends rides on the voice-meter read.
@@ -142,99 +151,11 @@ impl DocCx<'_> {
             .lost_progress
             .retain(|(cue, ..)| engine.is_lost(*cue));
         if due(self.doc.last_progress) {
-            let mut items: Vec<ProgressItem> = self
-                .doc
-                .voices
-                .progress(rendered)
-                .into_iter()
-                // A cue its device left paused shows where it stood (below), not the voice its
-                // stop is still ending.
-                .filter(|(cue, ..)| !self.doc.model.engine().is_lost(*cue))
-                // A Video cue's sound is where its picture is, reported below.
-                .filter(|(cue, ..)| !self.is_video(*cue))
-                .map(|(cue, pos, left, at)| ProgressItem {
-                    cue,
-                    elapsed: self.seconds(pos),
-                    remaining: left.map(|l| self.seconds(l)),
-                    position: at.map(|f| self.seconds(f)),
-                })
-                .collect();
-            // Video cues: their picture is the stage host's, not a mixer voice.
-            let audio = items.len();
-            let doc = self.doc.id;
-            items.extend(self.eng.picture_progress(doc, rendered).into_iter().map(
-                |(cue, elapsed, remaining, position)| ProgressItem {
-                    cue,
-                    elapsed,
-                    remaining,
-                    position,
-                },
-            ));
-            // Cues without a voice: their actions join the voices' (an audio cue's action is
-            // never among them), their pre-waits and post-waits go in `waits`.
-            let mut waits: Vec<WaitProgress> = Vec::new();
-            let pictured = items.len() > audio;
-            let voiced = items.len();
-            for t in self.doc.model.engine().timers(rendered) {
-                let elapsed = self.seconds(t.elapsed);
-                let wait = match t.timer {
-                    // A cue its lost device left paused shows its voice where it stood, as a
-                    // paused voice would.
-                    Timer::Action => {
-                        let stood = self.doc.lost_progress.iter().find(|(c, ..)| *c == t.cue);
-                        items.push(match stood {
-                            Some(&(cue, pos, left, at)) => ProgressItem {
-                                cue,
-                                elapsed: self.seconds(pos),
-                                remaining: left.map(|l| self.seconds(l)),
-                                position: at.map(|f| self.seconds(f)),
-                            },
-                            None => ProgressItem {
-                                cue: t.cue,
-                                elapsed,
-                                remaining: t.remaining.map(|l| self.seconds(l)),
-                                position: None,
-                            },
-                        });
-                        continue;
-                    }
-                    Timer::PreWait => WireWait::PreWait,
-                    Timer::PostWait => WireWait::PostWait,
-                };
-                waits.push(WaitProgress {
-                    cue: t.cue,
-                    wait,
-                    elapsed,
-                    remaining: self.seconds(t.remaining.unwrap_or(0)),
-                });
-            }
-            if items.len() > voiced || pictured {
-                items.sort_by_key(|i| i.cue);
-            }
-            // A previewed cue (no show voice of its own sounding) counts as a play does; while
-            // it previews, its item is the preview's and not the point a Load left it at.
-            // So does an auditioning one, unless the show has something of it to report.
-            let mut seen: BTreeSet<CueId> = items.iter().map(|i| i.cue).collect();
-            let auditions = &self.doc.auditions;
-            let previews: Vec<ProgressItem> = (self.doc.voices.preview_progress(rendered))
-                .into_iter()
-                .chain(auditions.progress(rendered))
-                .chain(auditions.preview_progress(rendered))
-                // A Video cue's sound is where its picture is.
-                .filter(|(cue, ..)| !self.has_audition_picture(*cue))
-                .map(|(cue, pos, left, at)| {
-                    let left = left.map(|l| self.seconds(l));
-                    (cue, self.seconds(pos), left, at.map(|f| self.seconds(f)))
-                })
-                .chain(self.eng.audition_progress(self.doc.id, rendered))
-                .filter(|(cue, ..)| seen.insert(*cue))
-                .map(|(cue, elapsed, remaining, position)| ProgressItem {
-                    cue,
-                    elapsed,
-                    remaining,
-                    position,
-                })
-                .collect();
+            let Rows {
+                mut items,
+                waits,
+                previews,
+            } = self.rows(rendered);
             // Loaded cues stand at a time (Load to Time, a Load cue) or at a point of their file
             // (a click in the timeline): their items carry how far into the action they stand
             // (`elapsed`) and, for Audio and Video, that `position`. They ride on the message sent
@@ -304,6 +225,108 @@ impl DocCx<'_> {
         // doc's voices and patches are taken from it.
         if let Some(round) = self.eng.meter_round {
             self.meters(round);
+        }
+    }
+
+    /// What every cue that runs, previews or auditions counts on sample `rendered`.
+    pub(super) fn rows(&self, rendered: SampleTime) -> Rows {
+        let mut items: Vec<ProgressItem> = self
+            .doc
+            .voices
+            .progress(rendered)
+            .into_iter()
+            // A cue its device left paused shows where it stood (below), not the voice its
+            // stop is still ending.
+            .filter(|(cue, ..)| !self.doc.model.engine().is_lost(*cue))
+            // A Video cue's sound is where its picture is, reported below.
+            .filter(|(cue, ..)| !self.is_video(*cue))
+            .map(|(cue, pos, left, at)| ProgressItem {
+                cue,
+                elapsed: self.seconds(pos),
+                remaining: left.map(|l| self.seconds(l)),
+                position: at.map(|f| self.seconds(f)),
+            })
+            .collect();
+        // Video cues: their picture is the stage host's, not a mixer voice.
+        let audio = items.len();
+        let doc = self.doc.id;
+        items.extend(self.eng.picture_progress(doc, rendered).into_iter().map(
+            |(cue, elapsed, remaining, position)| ProgressItem {
+                cue,
+                elapsed,
+                remaining,
+                position,
+            },
+        ));
+        // Cues without a voice: their actions join the voices' (an audio cue's action is
+        // never among them), their pre-waits and post-waits go in `waits`.
+        let mut waits: Vec<WaitProgress> = Vec::new();
+        let pictured = items.len() > audio;
+        let voiced = items.len();
+        for t in self.doc.model.engine().timers(rendered) {
+            let elapsed = self.seconds(t.elapsed);
+            let wait = match t.timer {
+                // A cue its lost device left paused shows its voice where it stood, as a
+                // paused voice would.
+                Timer::Action => {
+                    let stood = self.doc.lost_progress.iter().find(|(c, ..)| *c == t.cue);
+                    items.push(match stood {
+                        Some(&(cue, pos, left, at)) => ProgressItem {
+                            cue,
+                            elapsed: self.seconds(pos),
+                            remaining: left.map(|l| self.seconds(l)),
+                            position: at.map(|f| self.seconds(f)),
+                        },
+                        None => ProgressItem {
+                            cue: t.cue,
+                            elapsed,
+                            remaining: t.remaining.map(|l| self.seconds(l)),
+                            position: None,
+                        },
+                    });
+                    continue;
+                }
+                Timer::PreWait => WireWait::PreWait,
+                Timer::PostWait => WireWait::PostWait,
+            };
+            waits.push(WaitProgress {
+                cue: t.cue,
+                wait,
+                elapsed,
+                remaining: self.seconds(t.remaining.unwrap_or(0)),
+            });
+        }
+        if items.len() > voiced || pictured {
+            items.sort_by_key(|i| i.cue);
+        }
+        // A previewed cue (no show voice of its own sounding) counts as a play does; while
+        // it previews, its item is the preview's and not the point a Load left it at.
+        // So does an auditioning one, unless the show has something of it to report.
+        let mut seen: BTreeSet<CueId> = items.iter().map(|i| i.cue).collect();
+        let auditions = &self.doc.auditions;
+        let previews: Vec<ProgressItem> = (self.doc.voices.preview_progress(rendered))
+            .into_iter()
+            .chain(auditions.progress(rendered))
+            .chain(auditions.preview_progress(rendered))
+            // A Video cue's sound is where its picture is.
+            .filter(|(cue, ..)| !self.has_audition_picture(*cue))
+            .map(|(cue, pos, left, at)| {
+                let left = left.map(|l| self.seconds(l));
+                (cue, self.seconds(pos), left, at.map(|f| self.seconds(f)))
+            })
+            .chain(self.eng.audition_progress(self.doc.id, rendered))
+            .filter(|(cue, ..)| seen.insert(*cue))
+            .map(|(cue, elapsed, remaining, position)| ProgressItem {
+                cue,
+                elapsed,
+                remaining,
+                position,
+            })
+            .collect();
+        Rows {
+            items,
+            waits,
+            previews,
         }
     }
 

@@ -81,6 +81,30 @@ extension NetworkInspectorTests {
 
     // MARK: The flows
 
+    /// A Network cue that sends over a time moves by its Active Cues row, and sends from the new point.
+    func testFlow6ANetworkCueThatSendsOverATimeMoves() async throws {
+        try await makeFade("/x #v#", "inspector.network.fade1d", seconds: "20")
+        click(net)
+        await assertEventually { self.store.engineHeads[self.list] == self.net }
+        try go()
+        await assertEventually("it sends") {
+            try? await self.engine.advance(seconds: 0.5)
+            return self.wc.sidebar.scrubSpan(self.net) != nil
+        }
+        while one.receiveMessage() != nil {}
+        try wc.activeRow(net).click(at: 0.75)
+        await assertEventually("moved to 15 s") {
+            try? await self.engine.advance(seconds: 0.05)
+            return abs((self.store.progress[self.net]?.elapsed ?? 0) - 15) < 1
+        }
+        var last: Double?
+        await assertEventually("the values go on from there") {
+            try? await self.engine.advance(seconds: 0.2)
+            while let m = self.one.receiveMessage() { last = self.floats([m]).first?.first ?? last }
+            return (last ?? 0) > 0.74
+        }
+    }
+
     /// Flow: a 1D fade From 0 To 1 with `#v#` and the straight line sends floats that rise evenly, the
     /// last one To; "whole numbers" sends whole numbers only.
     func testA1DFadeSendsEvenlyRisingValuesUpToItsEndAndWholeNumbersWhenChosen() async throws {

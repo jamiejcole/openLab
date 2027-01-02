@@ -21,7 +21,7 @@ use openlab_core::protocol::{
 use openlab_core::{
     AuditionOutput, AuditionOutputs, AuditionRow, Command, ContinueMode, Cue, CueId, CueKind,
     CueProperty, CueState, DeviceInfo, FadeCueCurve, FadeCurve, FadeLevels, PatchId, PatchMapping,
-    SliceMarker, WorkspaceSetting,
+    ScrubOf, SliceMarker, WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{DocId, DocSource};
@@ -293,6 +293,11 @@ fn act(s: &mut OfflineShow, act: Act) {
                     audition: false,
                 },
                 3 => TransportAction::Load { cue, at },
+                4 if n % 2 == 0 => TransportAction::Scrub {
+                    cue,
+                    to: at,
+                    of: ScrubOf::Action,
+                },
                 4 => TransportAction::Seek { cue, position: at },
                 5 => TransportAction::Stop {
                     cue,
@@ -1205,7 +1210,12 @@ fn every_start_of_two_shows_gets_what_it_gets_without_auditions() {
                     let action = match what {
                         0..=5 => TransportAction::Start { cue, audition },
                         _ if audition => TransportAction::Preview { cue, audition },
-                        6 | 7 if active => TransportAction::Seek {
+                        6 if active => TransportAction::Scrub {
+                            cue,
+                            to: secs(700),
+                            of: ScrubOf::Action,
+                        },
+                        7 if active => TransportAction::Seek {
                             cue,
                             position: secs(700),
                         },

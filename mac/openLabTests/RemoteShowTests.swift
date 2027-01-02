@@ -338,6 +338,87 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNil(rights(host))
     }
 
+    /// A guest who may control drags a running cue's row and both computers show it; one who may only watch has
+    /// no line and a press does nothing.
+    func testFlow12AGuestWhoMayControlScrubsAndOneWhoMayOnlyWatchHasNoLine() async throws {
+        let (host, remote) = try await joined()
+        let wait = ModelID("00000000-0000-0000-0000-0000000005c1")
+        var cue = TestSnapshots.cueJSON(
+            id: wait.raw, number: "99", name: "Hold",
+            kind: .object(["type": .string("wait"), "duration": .double(60)]))
+        cue.set("triggers", .object(["hotkey": .null, "osc": .null]))
+        cue.set("second_trigger", .string("nothing"))
+        cue.set("second_trigger_on_release", .bool(false))
+        guard case .success = await host.store.send(command: .addCue(cue, list: list, parent: nil, index: 0)) else {
+            return XCTFail("add")
+        }
+        guard case .success = await host.store.transport(.start(cue: wait)) else { return XCTFail("start") }
+        // A cue with nothing left but its post-wait.
+        let tail = ModelID("00000000-0000-0000-0000-0000000005c2")
+        var memo = TestSnapshots.cueJSON(
+            id: tail.raw, number: "98", name: "Tail", kind: .object(["type": .string("memo")]), postWait: 40,
+            continueMode: "auto_continue")
+        memo.set("triggers", .object(["hotkey": .null, "osc": .null]))
+        memo.set("second_trigger", .string("nothing"))
+        memo.set("second_trigger_on_release", .bool(false))
+        guard case .success = await host.store.send(command: .addCue(memo, list: list, parent: nil, index: 1)),
+            case .success = await host.store.transport(.start(cue: tail))
+        else { return XCTFail("tail") }
+        func row(_ wc: WorkspaceWindowController, _ cue: ModelID? = nil) throws -> ActiveCueCell {
+            let cue = cue ?? wait
+            wc.setVisible(.sidebar, true)
+            wc.sidebar.showTab(1)
+            wc.window?.layoutIfNeeded()
+            let index = try XCTUnwrap(wc.sidebar.activeCues.firstIndex(of: cue))
+            let cell = try XCTUnwrap(
+                wc.sidebar.activeTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? ActiveCueCell)
+            cell.layoutSubtreeIfNeeded()
+            return cell
+        }
+        func gone(_ wc: WorkspaceWindowController) -> Double { wc.store.progress[wait]?.elapsed ?? -1 }
+        func soon(_ message: String, _ condition: @MainActor () -> Bool) async {
+            let ok = await eventually {
+                try? await self.booth.engine.advance(seconds: 0)
+                return condition()
+            }
+            XCTAssertTrue(ok, message)
+        }
+        try await booth.engine.advance(seconds: 5)
+        await soon("the guest sees it run") { remote.sidebar.activeCues.contains(wait) && gone(remote) > 4.5 }
+        let watched = try row(remote)
+        watched.mouseEntered(with: try watched.mouse(.mouseMoved, at: 0.5))
+        XCTAssertTrue(watched.line.isHidden, "no line for one who may only watch")
+        watched.mouseDown(with: try watched.mouse(.leftMouseDown, at: 0.5))
+        watched.enclosingScrollView?.mouseUp(with: try watched.mouse(.leftMouseUp, at: 0.5))
+        XCTAssertNil(remote.sidebar.scrubHold)
+        await soon("the guest sees the post-wait") {
+            remote.sidebar.activeCues.contains(tail) && remote.store.waits[tail]?[.postWait] != nil
+        }
+        let waiting = try row(remote, tail)
+        XCTAssertTrue(waiting.line.isHidden)
+        XCTAssertTrue(waiting.times.stringValue.contains("-00:3"), "its times: \(waiting.times.stringValue)")
+        XCTAssertGreaterThan(waiting.bar.doubleValue, 0.05, "and its bar")
+        try await booth.engine.advance(seconds: 1)
+        await soon("the press did nothing") { gone(host) > 5.5 }
+        XCTAssertLessThan(gone(host), 7)
+        try await give(host, edit: false, control: true, seenBy: remote)
+        try await booth.engine.advance(seconds: 0.2)
+        await soon("the guest may control") { remote.sidebar.scrubSpan(wait) != nil }
+        let cell = try row(remote)
+        cell.mouseDown(with: try cell.mouse(.leftMouseDown, at: 0.5))
+        cell.enclosingScrollView?.mouseDragged(with: try cell.mouse(.leftMouseDragged, at: 0.75))
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(cell.line.frame.midX / cell.bounds.width, 0.75, accuracy: 0.01)
+        cell.enclosingScrollView?.mouseUp(with: try cell.mouse(.leftMouseUp, at: 0.75))
+        let there = await eventually {
+            try? await self.booth.engine.advance(seconds: 0.05)
+            return gone(host) >= 44.5 && gone(remote) >= 44.5
+        }
+        XCTAssertTrue(there, "host \(gone(host)), guest \(gone(remote))")
+        XCTAssertLessThan(gone(host), 50)
+        XCTAssertEqual(try row(host).times.stringValue.hasPrefix(CueTime.running(45).prefix(3).description), true)
+    }
+
     /// Flow `guests_and_the_app_work_with_input_off`: all network input off on Booth, and GO and the panic of both
     /// computers act. Laptop's window says that input is off there, and cannot switch it.
     func testGuestsAndTheAppWorkWithInputOff() async throws {

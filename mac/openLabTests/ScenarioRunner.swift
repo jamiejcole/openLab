@@ -113,6 +113,12 @@ final class ScenarioRunner {
         case scroll(id: String, dx: CGFloat, dy: CGFloat, precise: Bool, modifiers: NSEvent.ModifierFlags, at: CGPoint)
         /// `{"magnify": id, "by": 0.5, "at": [...]}`: a pinch (positive spreads: zooms in).
         case magnify(id: String, by: CGFloat, at: CGPoint)
+        /// `{"active_row": "1", "mouse": "hover", "at": 0.5}`: the pointer on that cue's row of the sidebar's Active
+        /// Cues tab (shown first), `at` across the row. `mouse`: `hover`, `press`, `drag` or `release`, given to the
+        /// row as the window would; a press stays held, and shots show it, until a `release`.
+        case activeRow(String, mouse: String, at: Double)
+        /// `{"sidebar_width": 250}`: the sidebar dragged to that width in points.
+        case sidebarWidth(Double)
         /// `{"advance": 1.5}`: seconds of the engine's device time.
         case advance(Double)
         /// `{"device": "lose", "output": 2}`: a virtual output device unplugged as an interface would
@@ -264,7 +270,8 @@ final class ScenarioRunner {
         "drop_folder",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
         "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
-        "find_state", "menu_bar", "update",
+        "find_state", "menu_bar", "update", "active_row",
+        "sidebar_width",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -380,7 +387,7 @@ final class ScenarioRunner {
         let options: [String: Set<String>] = [
             "click": ["at", "modifiers"], "double_click": ["at", "modifiers"],
             "drag": ["from", "to", "modifiers", "header", "row", "to_row", "held"],
-            "hover": ["at", "header", "row", "segment"],
+            "hover": ["at", "header", "row", "segment"], "active_row": ["mouse", "at"],
             "shot": ["display", "monitor", "monitor_size"],
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
             "magnify": ["by", "at"], "paste_properties": ["tick"], "inside": ["of"], "set_media": ["file"],
@@ -532,6 +539,18 @@ final class ScenarioRunner {
                 dy: CGFloat(try number("dy", default: 0)), precise: o["precise"] as? Bool ?? true, modifiers: mods,
                 at: try point("at"))
         case "magnify": return .magnify(id: try string("magnify"), by: CGFloat(try number("by")), at: try point("at"))
+        case "active_row":
+            let mouse = try string("mouse")
+            guard ["hover", "press", "drag", "release"].contains(mouse) else {
+                throw Failure("\"mouse\" must be \"hover\", \"press\", \"drag\" or \"release\"")
+            }
+            let at = try number("at", default: 0.5)
+            guard (-1...2).contains(at) else { throw Failure("\"at\" must be -1 to 2 of the row's width") }
+            return .activeRow(try string("active_row"), mouse: mouse, at: at)
+        case "sidebar_width":
+            let width = try number("sidebar_width")
+            guard (250...600).contains(width) else { throw Failure("\"sidebar_width\" must be 250 to 600 points") }
+            return .sidebarWidth(width)
         case "advance":
             let s = try number("advance")
             guard s >= 0, s <= 600 else { throw Failure("\"advance\" must be 0 to 600 seconds") }
@@ -1144,7 +1163,7 @@ final class ScenarioRunner {
 
     private func perform(_ step: Step) async throws {
         switch step {
-        case .shot, .advance, .inside, .openMenu, .hover: break
+        case .shot, .advance, .inside, .openMenu, .hover, .activeRow: break
         default: (openMenu, openSubmenu, tip) = (nil, nil, nil)
         }
         switch step {
@@ -1524,6 +1543,12 @@ final class ScenarioRunner {
             let target = try hitView(at: e.point, inside: view)
             target.magnify(with: e)
             note("magnify \(id) by \(by): \(target.className)")
+        case .sidebarWidth(let width):
+            wc.sidebarWidthConstraint?.constant = width
+            window.layoutIfNeeded()
+            note("sidebar_width \(width): the sidebar is \(wc.sidebar.view.frame.width)")
+        case .activeRow(let what, let mouse, let at):
+            try activeRow(try cue(what), mouse, at)
         case .advance(let seconds):
             // In tenths, as a show plays: the app sees each progress report on the way.
             var left = seconds
@@ -2012,6 +2037,42 @@ final class ScenarioRunner {
             }
         }
         await catchUp()
+    }
+
+    /// The row of the pressed cue, and where it stood at the press: the pointer does not move with it.
+    private var heldRow: (cell: ActiveCueCell, frame: NSRect)?
+
+    private func activeRow(_ node: CueNode, _ mouse: String, _ at: Double) throws {
+        let sidebar = wc.sidebar
+        let cell: ActiveCueCell
+        let frame: NSRect
+        if let heldRow {
+            (cell, frame) = heldRow
+        } else {
+            sidebar.showTab(1)
+            window.layoutIfNeeded()
+            guard let row = sidebar.activeCues.firstIndex(of: node.id),
+                let found = sidebar.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell
+            else { throw Failure("cue \(node.cue.displayName) has no Active Cues row") }
+            found.layoutSubtreeIfNeeded()
+            (cell, frame) = (found, found.convert(found.bounds, to: nil))
+        }
+        let point = NSPoint(x: frame.minX + frame.width * at, y: frame.midY)
+        let types: [String: NSEvent.EventType] = [
+            "hover": .mouseMoved, "press": .leftMouseDown, "drag": .leftMouseDragged, "release": .leftMouseUp,
+        ]
+        let event = try self.mouse(types[mouse] ?? .mouseMoved, at: point, [], clicks: 1)
+        switch mouse {
+        case "press":
+            heldRow = (cell, frame)
+            cell.mouseDown(with: event)
+        case "drag": sidebar.activeTable.enclosingScrollView?.mouseDragged(with: event)
+        case "release":
+            heldRow = nil
+            sidebar.activeTable.enclosingScrollView?.mouseUp(with: event)
+        default: cell.mouseMoved(with: event)
+        }
+        note("active_row \(node.cue.displayName) \(mouse) at \(at): line \(cell.line.isHidden ? "hidden" : "shown")")
     }
 
     // MARK: Finding things
@@ -2809,6 +2870,8 @@ final class ScenarioRunner {
         case .key(let k, let m): return "key \(modifierText(m))\(k)"
         case .scroll(let id, _, _, _, _, _): return "scroll \(id)"
         case .magnify(let id, _, _): return "magnify \(id)"
+        case .activeRow(let cue, let mouse, let at): return "active_row \(cue) \(mouse) \(at)"
+        case .sidebarWidth(let width): return "sidebar_width \(width)"
         case .advance(let s): return "advance \(s)"
         case .device(let change, let output): return "device \(change.rawValue) \(output)"
         case .midi(let what, let name, _, _): return "midi \(what) \(name)"
@@ -3206,6 +3269,9 @@ final class ScenarioShotTests: XCTestCase {
             #"{"hover": "x", "header": "a", "row": "1"}"#, "one \"header\", \"row\" or \"segment\", not header and row")
         try refused(#"{"hover": "x", "row": "1", "segment": "Wait"}"#, "not row and segment")
         try refused(#"{"drag": "x", "segment": "Wait"}"#, "\"drag\" does not take \"segment\"")
+        try refused(#"{"active_row": "1", "mouse": "tap"}"#, "\"mouse\" must be")
+        try refused(#"{"active_row": "1", "mouse": "hover", "at": 3}"#, "\"at\" must be -1 to 2")
+        try refused(#"{"sidebar_width": 100}"#, "250 to 600")
         try refused(#"{"drag": "x", "header": "a", "to": [0, 99]}"#, "fractions -20 to 20 of the header or row")
         try refused(#"{"drag": "x", "row": "1"}"#, "a row drag needs \"to_row\"")
         try refused(#"{"drag": "x", "to_row": "1"}"#, "\"to_row\" needs \"row\"")

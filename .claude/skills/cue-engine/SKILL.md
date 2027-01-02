@@ -109,7 +109,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Tests use the virtual clock (`now` passed in) and a fixed seed.
 
 ## References (read when)
-- `references/timing.md`: deadlines, lookahead, late starts, a list or cart started itself, per-voice monotonic commands, states, run ids, timer progress, timing equations, load-to-time, the operation and event tables, second-trigger options, feedback matching. Read for any timing, state or trigger change.
+- `references/timing.md`: deadlines, lookahead, late starts, a list or cart started itself, per-voice monotonic commands, states, run ids, timer progress, timing equations, load-to-time, seek, scrub, the operation and event tables, second-trigger options, feedback matching. Read for any timing, state or trigger change.
 - `references/groups-playhead.md`: group action, modes, playlist, halted playlist, random, child started on its own, group operations, GO, double-GO, playhead, stepping. Read for group, GO or playhead work.
 - `references/crossfade.md`: a playlist that crossfades: rise, fall and join, which child leaves, next by hand, lengths, what is told. Read for playlist, `CrossVoice` or group-length code.
 - `references/kinds.md`: control cues, cues aimed at a cue list or cart, GoTo, Target, Arm/Disarm, Devamp, Wait/Memo, Network cue semantics, `display_name`. Read when touching a cue kind's action.

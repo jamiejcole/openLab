@@ -237,6 +237,9 @@ pub(super) struct Run {
     pub net: Option<Box<super::send::NetRun>>,
     /// A child of a playlist that crossfades, from its action start (`crossfade.rs`).
     pub blend: Option<Box<super::crossfade::Blend>>,
+    /// A scrub went past it, a playlist's child (or in one): it is there only until the Fades in
+    /// it have ended, and nothing comes after it.
+    pub passed: bool,
 }
 
 /// A voice's duck stage as the mixer plays it: a ramp even in dB from `from` on `start` to `to`
@@ -369,6 +372,9 @@ pub(super) struct FadeRun {
     /// Its duration was edited while it ran: it ends on the new end, at the levels its curve
     /// reaches there, and lets go of them then.
     pub retimed: bool,
+    /// A scrub of a group around it went past its end: what it stops there instead of its
+    /// `stop_target` ([`super::CueEngine::stops_ahead`]), and its end is still to come.
+    pub passed: Option<Option<CueId>>,
     /// An edit of its target took one of its values over and ended it now: the target's picture
     /// values it still moves go on to where they were going (Q524); its levels stay where they
     /// are.
@@ -490,6 +496,7 @@ impl Run {
             duck: DuckLevel::NONE,
             net: None,
             blend: None,
+            passed: false,
         }
     }
 

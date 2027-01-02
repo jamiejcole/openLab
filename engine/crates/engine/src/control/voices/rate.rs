@@ -280,7 +280,7 @@ impl VoiceRec {
 
     /// The plan of this move, paused with no voice left to take over from, once a Fade cue has
     /// moved its rate on to what it is on sample `at`: what it waits to play, at that rate.
-    fn rest_at_its_rate(&self, at: SampleTime, master: NonZeroU32) -> Option<MovePlan> {
+    pub(super) fn rest_at_its_rate(&self, at: SampleTime, master: NonZeroU32) -> Option<MovePlan> {
         let (table, rate) = self.rest.clone()?;
         let plan = MovePlan {
             table,

@@ -215,6 +215,8 @@ impl<'a> Run<'a> {
                 "receive",
                 "find_state",
                 "update",
+                "active_row",
+                "sidebar_width",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -241,6 +243,8 @@ impl<'a> Run<'a> {
                 self.note(format!("resize {w}x{h}"));
             }
             "select" => self.select(&value),
+            "active_row" => self.active_row(step, value.as_str().unwrap_or("")),
+            "sidebar_width" => self.sidebar_width(step, value.as_f64().unwrap_or(280.0) as f32),
             "list" => self.choose_list(step, value.as_str().unwrap_or("")),
             "mtc" => self.mtc(step, value.as_str().unwrap_or("")),
             "click" if value == "inspector-tab-list-timecode" => {
@@ -465,6 +469,69 @@ impl<'a> Run<'a> {
             _ if self.control_step(step, &action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
+    }
+
+    /// The pointer on the Active Cues row of the cue numbered `number`, `at` a part of the way
+    /// along the row: over it, pressed, dragged or let go.
+    fn active_row(&mut self, step: &Value, number: &str) {
+        fn find<'a>(cues: &'a [openlab_core::Cue], number: &str) -> Option<&'a openlab_core::Cue> {
+            cues.iter().find_map(|c| {
+                if c.number.as_deref() == Some(number) {
+                    return Some(c);
+                }
+                find(c.children(), number)
+            })
+        }
+        let store = self.s.store();
+        let mut lists = store.workspace().cue_lists.iter();
+        let title = lists
+            .find_map(|l| find(&l.cues, number))
+            .map(|cue| openlab_app::cues::title(store, cue));
+        let Some(title) = title else {
+            return self.skip(step, "no such cue");
+        };
+        let cell = self.s.scrub_cell(&title);
+        let to = Screen::along(cell, step["at"].as_f64().unwrap_or(0.5) as f32);
+        let mouse = step["mouse"].as_str().unwrap_or("");
+        match mouse {
+            "hover" => self.s.point(to),
+            "press" => self.s.button(to, true),
+            "drag" => self.s.point(to),
+            "release" => {
+                self.s.button(to, false);
+                self.s.settle();
+            }
+            _ => return self.skip(step, "no such use of the mouse"),
+        }
+        let line = self.s.scrub_line(&title);
+        let words = self.s.active_words(&title);
+        self.note(format!(
+            "active_row {number} {mouse}: line {line:?}, reads {words:?}"
+        ));
+    }
+
+    /// The sidebar's divider dragged until it is `width` points wide.
+    fn sidebar_width(&mut self, step: &Value, width: f32) {
+        // The sidebar's left edge is 10 points left of its first tab.
+        let tab = (self.s.h)
+            .query_all_by_label_contains("Cue List")
+            .find(|n| {
+                let label = n.accesskit_node().label();
+                label.is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+            })
+            .map(|n| n.rect());
+        let Some(tab) = tab else {
+            return self.skip(step, "the sidebar is not drawn");
+        };
+        let right = self.s.h.ctx.content_rect().right();
+        // Level with the tabs: the inspector spans the window under the sidebar.
+        let from = pos2(tab.left() - 11.0, tab.center().y);
+        let to = pos2(right - width, tab.center().y);
+        self.s.button(from, true);
+        self.s.point(to);
+        self.s.button(to, false);
+        self.s.settle();
+        self.note(format!("sidebar_width {width}"));
     }
 
     /// A wheel over a Levels or Trim tab's board, which scrolls only when it is taller than the

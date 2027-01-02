@@ -123,6 +123,8 @@ pub(crate) fn may_start(action: &TransportAction) -> bool {
         TransportAction::Start { .. }
         | TransportAction::Resume { .. }
         | TransportAction::Preview { .. }
+        // A group's children that play at the time it is moved to.
+        | TransportAction::Scrub { .. }
         | TransportAction::PlaylistNext { .. }
         | TransportAction::PlaylistPrevious { .. }
         | TransportAction::PlaylistGo { .. }

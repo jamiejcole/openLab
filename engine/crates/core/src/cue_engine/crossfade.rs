@@ -357,6 +357,16 @@ impl CueEngine {
         Some(start.saturating_add(length.saturating_sub(run.action_offset)))
     }
 
+    /// The running group `model` was moved in its action: the end its playlist's crossfade goes by
+    /// is another.
+    pub(super) fn move_group_blend(&mut self, model: &Cue, cx: &Ctx) {
+        let ends = self.group_ends(model, cx);
+        if let Some(blend) = self.slots.run_mut(&model.id).and_then(|r| r.blend.as_mut()) {
+            blend.ends = ends;
+        }
+        self.end_moved(model.id, cx.now);
+    }
+
     /// Carries out what the crossfade of `cue` has due on `at`. False if that is nothing.
     pub(super) fn blend_step(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) -> bool {
         let patience = self.patience();

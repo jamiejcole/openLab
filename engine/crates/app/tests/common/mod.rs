@@ -1487,6 +1487,68 @@ impl Screen {
         }
     }
 
+    /// The cell of a cue's Active Cues row, across which its time runs, found by its buttons.
+    pub fn scrub_cell(&self, title: &str) -> egui::Rect {
+        let button = |name: &str| {
+            let label = format!("{name}: {title}");
+            let mut all = self.h.query_all_by_label(&label);
+            all.next().map(|n| n.rect())
+        };
+        let left = button(strings::PAUSE)
+            .or_else(|| button(strings::RESUME))
+            .unwrap_or_else(|| panic!("no row of Active Cues for {title}"));
+        let right = button(strings::PANIC_CUE).expect("its panic button");
+        egui::Rect::from_x_y_ranges(
+            (left.left() - 8.0)..=(right.right() + 8.0),
+            (left.center().y - 32.0)..=(left.center().y + 32.0),
+        )
+    }
+
+    /// The point `fraction` along a row's cell; past 0 and 1 is past its ends.
+    pub fn along(cell: egui::Rect, fraction: f32) -> Pos2 {
+        egui::pos2(cell.left() + fraction * cell.width(), cell.center().y)
+    }
+
+    /// The Active Cues lines drawn: 3 points wide and as high as a row.
+    pub fn scrub_lines(&self) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 3.0).abs() < 0.1
+                        && (r.rect.height() - 64.0).abs() < 0.1 =>
+                {
+                    out.push(r.rect);
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for shape in &self.h.output().shapes {
+            walk(&shape.shape, &mut out);
+        }
+        out
+    }
+
+    /// Where the line of `title`'s row stands, as a part of the row; none with no line.
+    pub fn scrub_line(&mut self, title: &str) -> Option<f32> {
+        self.frame();
+        let cell = self.scrub_cell(title);
+        let mut mine = self.scrub_lines().into_iter();
+        let line = mine.find(|l| (l.center().y - cell.center().y).abs() < 1.0)?;
+        Some((line.center().x - cell.left()) / cell.width())
+    }
+
+    /// The times `title`'s Active Cues row reads: the words under its name.
+    pub fn active_words(&mut self, title: &str) -> String {
+        self.frame();
+        let cell = self.scrub_cell(title);
+        let mut words = self.drawn_words().into_iter().filter(|(_, at, _)| {
+            cell.x_range().contains(at.x) && at.y > cell.center().y && at.y < cell.bottom()
+        });
+        words.next().map(|w| w.0).unwrap_or_default()
+    }
+
     /// The words drawn in the last frame, each with where it was drawn and its height.
     pub fn drawn_words(&self) -> Vec<(String, egui::Pos2, f32)> {
         let words = self
@@ -2080,6 +2142,18 @@ pub fn make_movie(
         .arg(path)
         .arg(frames.to_string())
         .arg(fps.to_string());
+    let out = run_tool(tool)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+/// A PNG still made at `path` by the stage host, or why this machine cannot make it.
+pub fn make_still(host: &Path, path: &Path) -> Result<(), String> {
+    let mut tool = std::process::Command::new(host);
+    tool.arg("--make-test-media").arg("png").arg(path);
     let out = run_tool(tool)?;
     if out.status.success() {
         Ok(())

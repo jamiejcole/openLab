@@ -166,6 +166,8 @@ pub(crate) enum CalledOff {
 /// of a cue and a playhead move. `reset`: the stop was a Reset All.
 pub(crate) fn called_off(action: &TransportAction, reset: bool) -> Option<CalledOff> {
     match action {
+        // What it was to move has stopped.
+        TransportAction::Scrub { .. } => Some(CalledOff::Done),
         action if may_start(action) && !only_stops(action) => Some(CalledOff::Refused),
         TransportAction::Load { .. } | TransportAction::Seek { .. } => Some(CalledOff::Refused),
         TransportAction::StopPreview { .. } => Some(CalledOff::Done),

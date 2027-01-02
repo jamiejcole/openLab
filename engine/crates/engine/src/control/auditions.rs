@@ -543,13 +543,18 @@ impl DocCx<'_> {
     /// Where in its action a Video cue's plan first stands at `position` seconds into its file: for
     /// its audition, if a click in its timeline moves that.
     pub(super) fn seek_point(&mut self, cue: CueId, position: f64) -> Option<f64> {
+        let place = self.side_of(cue);
+        self.turned(place).video_seek_point(cue, position)
+    }
+
+    /// Where a seek of `cue` goes: the show if it runs there, else its audition.
+    pub(super) fn side_of(&self, cue: CueId) -> Place {
         let engine = self.doc.model.engine();
-        let place = if engine.state(cue).is_active() {
+        if engine.state(cue).is_active() {
             Place::Show
         } else {
             self.place_of_cue(cue).unwrap_or(Place::Show)
-        };
-        self.turned(place).video_seek_point(cue, position)
+        }
     }
 
     /// [`Self::release_held_stops`] for the auditions.

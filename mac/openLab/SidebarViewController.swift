@@ -48,15 +48,62 @@ final class ActiveCueBar: NSView {
     }
 }
 
+/// An Active Cues row's line of words and times. Where the word and both times do not fit (a long word, a
+/// narrow sidebar), it reads `brief`, never a time cut short: the word and the time left, or, while the row
+/// is held, both times.
+final class ActiveCueTimes: NSTextField {
+    private var whole = ""
+    private var brief: String?
+
+    func show(_ whole: String, brief: String?) {
+        (self.whole, self.brief) = (whole, brief)
+        fit()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        fit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        fit()
+    }
+
+    private func fit() {
+        var text = whole
+        // Only a field on screen has a width to judge by.
+        if let brief, window != nil, bounds.width > 0, let font {
+            // The field keeps 2 pt each side of its words.
+            let need = (whole as NSString).size(withAttributes: [.font: font]).width + 4
+            if need > bounds.width { text = brief }
+        }
+        if stringValue != text { stringValue = text }
+    }
+}
+
 /// One Active Cues row, as QLab lays it out: pause/resume on the left, number and name with the
 /// times below, panic on the right, a progress bar across the bottom, a colour stripe on the edge.
+/// The row's whole width is the whole of what it counts: the bar fills it, and a press off the buttons
+/// takes hold of the cue there (`SidebarViewController.scrubPress`).
 final class ActiveCueCell: NSTableCellView {
     let pauseButton = ActiveCueButton()
     let panicButton = ActiveCueButton()
     let title = NSTextField(labelWithString: "")
-    let times = NSTextField(labelWithString: "")
+    let times = ActiveCueTimes(labelWithString: "")
     let bar = ActiveCueBar()
     let stripe = NSView()
+    let line = ActiveCueScrubLine()
+    /// The cue the row shows now.
+    var cue: ModelID?
+    weak var scrubber: SidebarViewController?
+    /// Where the line stands along the row, 0 to 1; nil: no line.
+    var lineFraction: Double? {
+        didSet {
+            line.isHidden = lineFraction == nil
+            if lineFraction != oldValue { needsLayout = true }
+        }
+    }
 
     init() {
         super.init(frame: .zero)
@@ -75,16 +122,21 @@ final class ActiveCueCell: NSTableCellView {
         title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         times.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         times.textColor = .secondaryLabelColor
+        times.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         times.setAccessibilityIdentifier(AX.activeCueTimes)
         bar.setAccessibilityElement(false)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        line.isHidden = true
+        line.setAccessibilityElement(false)
+        line.setAccessibilityIdentifier(AX.activeCueScrub)
         stripe.wantsLayer = true
         stripe.translatesAutoresizingMaskIntoConstraints = false
 
-        let text = NSStackView(views: [title, times, bar])
+        let text = NSStackView(views: [title, times])
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = 1
-        for v in [title, times, bar] { v.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true }
+        for v in [title, times] { v.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true }
         let row = NSStackView(views: [pauseButton, text, panicButton])
         // The name and times take the row's width between the two buttons.
         text.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -94,9 +146,16 @@ final class ActiveCueCell: NSTableCellView {
         // the panic button sat beside the text instead of at the row's edge.
         row.distribution = .fill
         row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        // The line stands over the bar and the edge's stripe, under the words and buttons.
+        addSubview(bar)
         addSubview(stripe)
+        addSubview(line)
+        addSubview(row)
         NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            bar.heightAnchor.constraint(equalToConstant: ActiveCueBar.height),
             stripe.leadingAnchor.constraint(equalTo: leadingAnchor),
             stripe.topAnchor.constraint(equalTo: topAnchor),
             stripe.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -109,6 +168,44 @@ final class ActiveCueCell: NSTableCellView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        let width = ActiveCueScrubLine.width
+        // Whole at both ends.
+        let at = CGFloat(lineFraction ?? 0) * bounds.width - width / 2
+        line.frame = NSRect(
+            x: min(max(0, at), max(0, bounds.width - width)), y: 0, width: width, height: bounds.height)
+    }
+
+    /// Anywhere on the row but on its buttons is the row's.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return hit is ActiveCueButton ? hit : self
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { scrubber?.scrubHover(self, inside: true) }
+    override func mouseMoved(with event: NSEvent) { scrubber?.scrubMoved(self) }
+    override func mouseExited(with event: NSEvent) { scrubber?.scrubHover(self, inside: false) }
+
+    override func mouseDown(with event: NSEvent) {
+        // A Control-click asks for a menu; it moves nothing.
+        guard !event.modifierFlags.contains(.control) else { return }
+        // A disabled button passes its press up to the row; it takes no hold either.
+        let at = convert(event.locationInWindow, from: nil)
+        guard ![pauseButton, panicButton].contains(where: { $0.convert($0.bounds, to: self).contains(at) })
+        else { return }
+        scrubber?.scrubPress(self, with: event)
+    }
 }
 
 /// One Cue Lists row: a list's name with a triangle that opens it, or under an open list one of its
@@ -295,6 +392,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         didSet {
             for id in [AX.transportReset, AX.transportPanic] { transportButtons[id]?.isEnabled = !transportLocked }
             updateTransport()
+            checkScrub()
+            redraw(Set(activeCues))
         }
     }
     /// The link to the show computer is down: the lists and the active cues are drawn as they last were.
@@ -367,6 +466,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     var shownList: ModelID? { shownProvider() }
     /// The cues selected in the shown list: one of them, in an open list, is highlighted in the tree too.
     var selectedProvider: () -> [ModelID] = { [] }
+    /// The Active Cues row whose line is held, and the one the pointer is over.
+    var scrubHold: ScrubHold?
+    var hoveredCue: ModelID?
     /// Active cues in the order they started; a snapshot starts them in list order.
     /// The Display setting: the newest active cue is the first row. `activeCues` is kept in the order
     /// shown, so a change of the setting reverses it.
@@ -391,7 +493,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var settingSelection = false
     private var sub: AnyCancellable?
     private let listScroll = NSScrollView()
-    private let activeScroll = NSScrollView()
+    private let activeScroll = ActiveCueScrollView()
 
     init(store: WorkspaceStore, activeTable: NSTableView = NSTableView()) {
         self.store = store
@@ -448,6 +550,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
         configure(listTable, id: AX.sidebarList, label: loc("sidebar.list.label"), scroll: listScroll)
         listTable.rowHeight = Self.listRowHeight
+        activeScroll.scrubber = self
         configure(activeTable, id: AX.sidebarActive, label: loc("sidebar.active.label"), scroll: activeScroll)
         activeTable.rowHeight = 64
         activeTable.selectionHighlightStyle = .none
@@ -1029,6 +1132,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func showTab(_ index: Int) {
         tabs.selectedSegment = index
+        if index != 1 { endScrub() }
         listScroll.isHidden = index != 0
         activeScroll.isHidden = index != 1
         bottom.isHidden = index != 0
@@ -1109,7 +1213,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     // MARK: Store changes
 
     private func handle(_ change: StoreChange) {
-        defer { updateTransport() }
+        defer {
+            checkScrub()
+            updateTransport()
+        }
         switch change {
         case .reset:
             reloadLists()
@@ -1153,7 +1260,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             redrawTree(cues)
         case .progress(let ids): redraw(ids)
         case .shownTimes(let ids): redraw(ids)
-        case .waits: break
+        case .waits(let ids): redraw(ids)
         case .notices: break
         }
     }
@@ -1167,12 +1274,17 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         var result: [ModelID] = []
         func walk(_ cues: [Cue]) {
             for c in cues {
-                if store.cueStates[c.id]?.state.isActive == true { result.append(c.id) }
+                if isListed(c.id, store: store) { result.append(c.id) }
                 walk(c.children)
             }
         }
         for l in store.model?.cueLists ?? [] { walk(l.cues) }
         return result
+    }
+
+    /// A cue has an Active Cues row while it runs, waits or is held, and while it is previewed.
+    private static func isListed(_ id: ModelID, store: WorkspaceStore) -> Bool {
+        store.cueStates[id]?.state.isActive == true || store.previewing.contains(id)
     }
 
     /// Rows for cues that stopped go, rows for cues that started are appended, and rows whose
@@ -1181,17 +1293,19 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let removed = IndexSet(
             activeCues.indices.filter { i in
                 let id = activeCues[i]
-                return store.cueStates[id]?.state.isActive != true || store.cueByID(id) == nil
+                return !Self.isListed(id, store: store) || store.cueByID(id) == nil
             })
         if !removed.isEmpty {
+            forgetHover()
             for i in removed.reversed() { activeCues.remove(at: i) }
             if isViewLoaded { activeTable.removeRows(at: removed, withAnimation: []) }
         }
         let known = Set(activeCues)
         let added = changed.filter {
-            !known.contains($0) && store.cueStates[$0]?.state.isActive == true && store.cueByID($0) != nil
+            !known.contains($0) && Self.isListed($0, store: store) && store.cueByID($0) != nil
         }
         if !added.isEmpty {
+            forgetHover()
             // Cues that start together go in list order, so the order is the same every time.
             let order = Self.ordered(store: store).filter(added.contains)
             // A cue that starts joins at the end the setting names.
@@ -1208,7 +1322,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         redraw(changed.intersection(known))
     }
 
-    private func redraw(_ ids: Set<ModelID>) {
+    func redraw(_ ids: Set<ModelID>) {
         guard isViewLoaded else { return }
         for (row, id) in activeCues.enumerated() where ids.contains(id) {
             updatedActiveRows.append(id)
@@ -1361,17 +1475,35 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let name = cue?.listName(lookup: { [store] in store.targetByID($0) }) ?? ""
         cell.title.stringValue = [cue?.number, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
         let paused = state == .paused
+        // A preview with no run of its own: it says so, and cannot be told apart held from playing.
+        let previewOnly = !state.isActive && store.previewing.contains(id)
         // An audition leads with the word, as a paused cue does: it is not heard in the house.
-        let auditions = store.auditioning.contains(id) && !store.previewing.contains(id)
-        let label = (auditions ? CueStateStyle.auditioning(state) : CueStateStyle.style(for: state)).label
+        let auditions = store.auditioning.contains(id) && (previewOnly || !store.previewing.contains(id))
+        let stateStyle =
+            auditions
+            ? CueStateStyle.auditioning(previewOnly ? .running : state) : CueStateStyle.style(for: state)
+        let label = previewOnly && !auditions ? loc("cue.previewing") : stateStyle.label
+        cell.cue = id
+        cell.scrubber = self
         cell.pauseButton.cue = id
         cell.panicButton.cue = id
         let pauseName = loc(paused ? "activeCue.resume" : "activeCue.pause")
         cell.pauseButton.image = (paused ? Icon.activeCueResume : Icon.activeCuePause).image(pauseName)
         cell.pauseButton.toolTip = pauseName
         cell.pauseButton.setAccessibilityLabel(pauseName)
-        cell.pauseButton.isEnabled = state != .stopping
-        if let p = store.progress[id] {
+        cell.pauseButton.isEnabled = state != .stopping && !previewOnly
+        let span = scrubSpan(id)
+        let held = scrubHold.flatMap { $0.cue == id && $0.of == span?.of ? $0.fraction : nil }
+        cell.lineFraction = held ?? (hoveredCue == id ? span.map { $0.at / $0.length } : nil)
+        // While the line is held the row reads where the pointer is; the cue plays on unmoved.
+        let heldAt = held.flatMap { f in span.map { f * $0.length } }
+        var leads = paused || state == .stopping || auditions || previewOnly
+        var times: String?
+        var left: String?
+        var fraction = 0.0
+        var counts = false
+        if let p = store.shownProgress(id) {
+            counts = true
             // A cue looping a slice with no end shows, as the cue list's Duration cell does, the time gone
             // through its passes, the time left in the pass and a bar for how far through the pass it is.
             let pass = cue.flatMap {
@@ -1380,6 +1512,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             var elapsed = p.elapsed
             var remaining = pass.map { $0.length - $0.gone } ?? p.remaining
             var barGone = pass?.gone ?? elapsed
+            if let heldAt, let span {
+                elapsed = span.of == .pass ? elapsed - barGone + heldAt : heldAt
+                barGone = heldAt
+                remaining = span.length - heldAt
+            }
             // A group with nothing left to count (past its shown length, or that length unknown)
             // stands at zero with all of it ahead; one with no shown length shows no times.
             let isGroup = cue?.kindType == "group"
@@ -1387,16 +1524,26 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             if isGroup, remaining == nil, let length {
                 (elapsed, barGone, remaining) = (0, 0, length)
             }
-            let times = isGroup && length == nil ? nil : Self.timesText(elapsed: elapsed, remaining: remaining)
-            let held = state == .paused || state == .stopping || auditions
-            cell.times.stringValue = [held ? label : nil, times].compactMap { $0 }.joined(separator: "  ")
+            times = isGroup && length == nil ? nil : Self.timesText(elapsed: elapsed, remaining: remaining)
+            left = times == nil ? nil : remaining.map { "-\(CueTime.running($0))" }
             let total = barGone + (remaining ?? 0)
-            cell.bar.doubleValue = times != nil && remaining != nil && total > 0 ? min(1, barGone / total) : 0
-            cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
-        } else {
-            cell.times.stringValue = label
-            cell.bar.doubleValue = 0
+            fraction = times != nil && remaining != nil && total > 0 ? min(1, barGone / total) : 0
+        } else if state == .postWaiting || paused, let wait = store.waits[id]?[.postWait] {
+            // The post-wait counts here, and says it is one, whether or not the row can be moved.
+            (counts, leads) = (true, true)
+            let length = wait.elapsed + wait.remaining
+            let at = heldAt ?? wait.elapsed
+            times = Self.timesText(elapsed: at, remaining: length - at)
+            left = "-\(CueTime.running(length - at))"
+            fraction = length > 0 ? min(1, max(0, at / length)) : 0
         }
+        let lead = leads ? label : nil
+        cell.times.show(
+            counts ? [lead, times].compactMap { $0 }.joined(separator: "  ") : label,
+            // A held row drops the word rather than a time: both say where the pointer is.
+            brief: lead.flatMap { word in heldAt != nil ? times : left.map { "\(word)  \($0)" } })
+        cell.bar.doubleValue = fraction
+        cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
         cell.stripe.layer?.backgroundColor =
             cue.flatMap { CueKindStyle.colours[CueKindStyle.shownColour(of: $0, played: store.played.contains(id))] }?
             .tint.cgColor
@@ -1415,6 +1562,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     @objc private func panicClicked(_ sender: ActiveCueButton) {
         guard let cue = sender.actionCue else { return }
-        onCueAction?(.panicCue(cue: cue))
+        // A cue's panic leaves its preview playing, so a row that is only a preview stops that.
+        let previewOnly = store.previewing.contains(cue) && store.cueStates[cue]?.state.isActive != true
+        onCueAction?(previewOnly ? .stopPreview(cue: cue) : .panicCue(cue: cue))
     }
 }

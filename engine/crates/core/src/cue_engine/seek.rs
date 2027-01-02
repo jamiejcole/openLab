@@ -13,8 +13,27 @@ use super::audition::Route;
 use super::level::{self, Level, LevelParam};
 use super::run::{DuckLevel, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
-use super::types::{Action, EngineWarning, RunId};
+use super::types::{Action, EngineWarning, RunId, SeekOf};
 use super::{Ctx, CueEngine, release};
+
+/// Where a voice is moved to.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum MoveTo {
+    /// A frame of its media file: its run counts from 0 there.
+    Frame(SampleTime),
+    /// So many samples of what the [`SeekOf`] counts, which its run counts from there.
+    Point(SampleTime, SeekOf),
+}
+
+impl MoveTo {
+    /// The position, what it counts, and what the run counts there.
+    fn parts(self) -> (SampleTime, SeekOf, SampleTime) {
+        match self {
+            Self::Frame(position) => (position, SeekOf::File, 0),
+            Self::Point(position, of) => (position, of, position),
+        }
+    }
+}
 
 impl CueEngine {
     /// Moves `cue` to `seconds` into its media file. A preview of it jumps there; the show side
@@ -34,7 +53,7 @@ impl CueEngine {
         let pre_wait = model.pre_wait;
         let position = cx.secs(seconds, &self.config);
         if !video {
-            self.seek_preview(cue, position, cx);
+            self.move_preview(cue, MoveTo::Frame(position), cx);
         }
         // An audition is moved, never loaded: a cue at rest is loaded for the show.
         if self.side.is_some() && !self.busy(cue) {
@@ -108,7 +127,6 @@ impl CueEngine {
     /// tells its length again.
     fn seek_run(&mut self, cue: CueId, position: SampleTime, video: bool, cx: &mut Ctx) {
         let now = cx.now;
-        let fresh = self.new_run();
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -135,46 +153,65 @@ impl CueEngine {
                 let until = run.paused_at.unwrap_or(now.max(run.committed));
                 run.phase = Phase::PreWait { until };
             }
-            (Phase::Action { start, .. }, Voice::Started { .. }) => {
-                let at = run.commit(now);
-                let from = run.run;
-                cx.out.push(Action::SeekVoice {
-                    cue,
-                    run: fresh,
-                    from,
-                    at,
-                    position,
-                });
-                run.run = fresh;
-                // Positions count from the moved voice (the binary's lengths are from it too).
-                let from = if video { position } else { 0 };
-                run.voice = Voice::Started {
-                    at: run.paused_at.map_or(at, |p| p.min(at)),
-                    from,
-                    first: at,
+            (Phase::Action { .. }, Voice::Started { .. }) => {
+                let to = match video {
+                    true => MoveTo::Point(position, SeekOf::Action),
+                    false => MoveTo::Frame(position),
                 };
-                run.action_offset = from;
-                run.length = None;
-                let end = run.end_after_a_move();
-                run.phase = Phase::Action { start, end };
-                regive_levels(cue, run, at, None, cx);
-                // A pending devamp goes to the moved voice (a paused one gets it on its resume,
-                // as any paused voice does).
-                if run.paused_at.is_none()
-                    && let Some(d) = run.devamp.as_mut()
-                {
-                    (d.at, d.sent) = (None, at);
-                    cx.out.push(Action::DevampVoice {
-                        cue,
-                        run: fresh,
-                        at,
-                        stop: d.stop,
-                    });
-                }
+                return self.move_voice(cue, to, cx);
             }
             // A disarmed or skipped run plays no voice; a post-waiting one has finished its
             // sound.
             _ => return cx.warn(EngineWarning::LoadIgnored { cue }),
+        }
+        self.end_moved(cue, now);
+    }
+
+    /// The voice of `cue`'s run, in its action and not stopping, moves to `to` and plays on, or
+    /// stays paused there; nothing for a run with no voice. Its post-wait and continues stay.
+    pub(super) fn move_voice(&mut self, cue: CueId, to: MoveTo, cx: &mut Ctx) {
+        let now = cx.now;
+        let (position, of, counts) = to.parts();
+        let fresh = self.new_run();
+        let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
+            return;
+        };
+        let (Phase::Action { start, .. }, Voice::Started { .. }) = (run.phase, run.voice) else {
+            return;
+        };
+        let at = run.commit(now);
+        cx.out.push(Action::SeekVoice {
+            cue,
+            run: fresh,
+            from: run.run,
+            at,
+            position,
+            of,
+        });
+        run.run = fresh;
+        // Positions count from the moved voice (the binary's lengths are from it too).
+        run.voice = Voice::Started {
+            at: run.paused_at.map_or(at, |p| p.min(at)),
+            from: counts,
+            first: at,
+        };
+        run.action_offset = counts;
+        run.length = None;
+        let end = run.end_after_a_move();
+        run.phase = Phase::Action { start, end };
+        regive_levels(cue, run, at, None, cx);
+        // A pending devamp goes to the moved voice (a paused one gets it on its resume, as any
+        // paused voice does).
+        if run.paused_at.is_none()
+            && let Some(d) = run.devamp.as_mut()
+        {
+            (d.at, d.sent) = (None, at);
+            cx.out.push(Action::DevampVoice {
+                cue,
+                run: fresh,
+                at,
+                stop: d.stop,
+            });
         }
         self.end_moved(cue, now);
     }
@@ -317,11 +354,12 @@ impl CueEngine {
         }
     }
 
-    /// A preview of `cue` (an audio cue's own) jumps to `position`, playing or paused.
-    fn seek_preview(&mut self, cue: CueId, position: SampleTime, cx: &mut Ctx) {
+    /// A preview of `cue` (the cue's own) jumps to `to`, playing or paused.
+    pub(super) fn move_preview(&mut self, cue: CueId, to: MoveTo, cx: &mut Ctx) {
         if !self.previews.contains_key(&cue) {
             return;
         }
+        let (position, of, counts) = to.parts();
         let fresh = self.new_preview_run();
         let Some(preview) = self.previews.get_mut(&cue) else {
             return;
@@ -333,10 +371,13 @@ impl CueEngine {
             from: preview.run,
             at,
             position,
+            of,
         });
         preview.run = fresh;
         preview.started = at;
-        preview.offset = 0;
+        preview.offset = counts;
+        // One that is timed is told its end anew.
+        preview.ends = None;
     }
 }
 

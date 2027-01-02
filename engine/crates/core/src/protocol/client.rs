@@ -12,6 +12,7 @@ use super::{
 };
 use crate::command::Command;
 use crate::cue::{FadeSpec, Modifiers};
+use crate::cue_engine::ScrubOf;
 use crate::media_path::{PathStyle, is_absolute, to_portable};
 use crate::model::{
     CueId, CueListId, MAX_PANIC_DURATION, PatchId, RegionId, RouteId, StageId, WorkspaceId,
@@ -259,6 +260,15 @@ pub enum TransportAction {
         cue: CueId,
         position: f64,
     },
+    /// Moves a cue that runs or is paused to `to` seconds of what its row among the active cues
+    /// counts, as `of` says which count that is: from its start, `to` past the end being the
+    /// end. Sent once, as the pointer that dragged the row's line lets go. A cue with no such
+    /// count now is left as it is, without an error: it may have ended a moment before.
+    Scrub {
+        cue: CueId,
+        to: f64,
+        of: ScrubOf,
+    },
     Reset {
         cue: CueId,
     },
@@ -362,6 +372,7 @@ impl TransportAction {
             | Self::PlaylistNext { .. }
             | Self::PlaylistPrevious { .. }
             | Self::PlaylistGo { .. }
+            | Self::Scrub { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
         }
@@ -405,6 +416,7 @@ impl TransportAction {
                 Ok(())
             }
             Self::Seek { position, .. } => non_negative("transport.seek.position", *position),
+            Self::Scrub { to, .. } => non_negative("transport.scrub.to", *to),
             Self::Stop {
                 fade_out: Some(fade),
                 ..

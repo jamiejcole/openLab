@@ -426,6 +426,22 @@ final class MicCueTests: XCTestCase {
 
     /// Stop, panic and a set duration: Stop and Panic end it and the row goes back to idle; with 5 s
     /// typed it ends itself at 5 s; a Fade cue may take it as its target and fades it.
+    /// A microphone has no length: its Active Cues row shows no line, and a press on it tells nothing.
+    func testFlow9AMicrophonesRowHasNoLineAndAPressSendsNothing() async throws {
+        let id = try await micOn()
+        var told: [TransportAction] = []
+        wc.onCueAction = { told.append($0) }
+        try await go()
+        try await play(1)
+        await soon("the mic has a row") { self.wc.sidebar.activeCues.contains(id) }
+        let cell = try wc.activeRow(id)
+        cell.mouseMoved(with: try cell.mouse(.mouseMoved, at: 0.5))
+        XCTAssertTrue(cell.line.isHidden)
+        try cell.click(at: 0.75)
+        XCTAssertNil(wc.sidebar.scrubHold)
+        XCTAssertEqual(told, [])
+    }
+
     func testStopPanicAndASetDuration() async throws {
         let id = try await micOn()
         try await go()

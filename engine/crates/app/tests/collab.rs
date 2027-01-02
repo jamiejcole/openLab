@@ -4940,3 +4940,45 @@ fn title_of(s: &Screen, id: CueId) -> String {
     let store = &s.doc().store;
     openlab_app::cues::title(store, store.cue(id).unwrap())
 }
+
+/// A guest who may control moves a running cue by its row and both computers show it; one who may
+/// only watch gets no line.
+#[test]
+fn scrubbing_flow_12_a_guest_who_may_control_moves_a_cue_and_one_who_watches_gets_no_line() {
+    for control in [true, false] {
+        let mut pair = Pair::joined(false, control);
+        pair.booth.key_unanswered(NONE, Key::Space);
+        pair.until("the cue plays on both", |b, l| {
+            b.store().is_playing() && l.store().is_playing()
+        });
+        pair.booth.advance(3.0);
+        let laptop = &mut pair.laptop;
+        laptop.click(strings::action(
+            openlab_app::ui::actions::Action::ToggleSidebar,
+        ));
+        laptop.click(&strings::active_count_tab(1));
+        let title =
+            openlab_app::cues::title(laptop.store(), laptop.store().cue(cue_id(1)).unwrap());
+        let cell = laptop.scrub_cell(&title);
+        laptop.point(Screen::along(cell, 0.5));
+        assert_eq!(laptop.scrub_line(&title).is_some(), control);
+        // A Wait of 30 s.
+        laptop.button(Screen::along(cell, 0.5), true);
+        laptop.point(Screen::along(cell, 0.8));
+        laptop.button(Screen::along(cell, 0.8), false);
+        laptop.settle();
+        let moved = |s: &Screen| {
+            let at = s.store().progress.get(&cue_id(1)).map(|p| p.elapsed);
+            at.is_some_and(|at| at > 20.0)
+        };
+        pair.booth.advance(0.2);
+        if control {
+            pair.until("both show it", |b, l| moved(b) && moved(l));
+        } else {
+            pair.until("the engine reports", |b, _| {
+                b.store().progress.contains_key(&cue_id(1))
+            });
+            assert!(!moved(&pair.booth) && !moved(&pair.laptop));
+        }
+    }
+}

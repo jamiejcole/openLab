@@ -25,6 +25,7 @@ mod midi;
 mod network;
 mod preview;
 mod preview_devamp_hotkey;
+mod scrub;
 mod second_trigger;
 mod seek;
 mod timers;

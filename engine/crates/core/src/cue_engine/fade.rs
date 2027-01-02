@@ -106,6 +106,7 @@ impl CueEngine {
                     picture_curve: level_curve.clone(),
                     curve: level_curve,
                     retimed: false,
+                    passed: None,
                     taken_over: false,
                 });
             }
@@ -163,6 +164,7 @@ impl CueEngine {
             curve: level_curve.clone(),
             picture_curve: picture_curve.clone(),
             retimed: false,
+            passed: None,
             taken_over: false,
         };
         let now = cx.now;
@@ -440,7 +442,17 @@ impl CueEngine {
             return;
         };
         let seq = run.seq;
-        if let Some(target) = fade.stop_target {
+        let stops = fade.stop_target.and_then(|target| match fade.passed {
+            None => Some(target),
+            Some(Some(there)) => Some(there),
+            // None it would have met there; but what it has faded does not play on silent.
+            Some(None) => (fade.targets.iter())
+                .any(|(id, seq)| {
+                    *id == target && self.slots.run(id).is_some_and(|run| run.seq == *seq)
+                })
+                .then_some(target),
+        });
+        if let Some(target) = stops {
             let aimed_at = self.target_in(cx.ws, target);
             self.as_of(at, cx, |e, cx| match aimed_at {
                 Some(Target::List(list)) => e.stop_list(cue, list, cx),
@@ -658,6 +670,74 @@ impl CueEngine {
                 target.faders.insert(cue);
             }
             self.report(id, before, at, cx);
+        }
+    }
+
+    /// The running Fade cue now stands `to` samples into its action (its run does already): every
+    /// level it still moves is at once what its curve has there, and goes on from it, ending with
+    /// the action; those of a paused one wait there for the resume. `on`: whether it goes on at all,
+    /// or is about to be cut.
+    pub(super) fn move_fade(&mut self, cue: CueId, to: SampleTime, on: bool, cx: &mut Ctx) {
+        let Some(run) = self.slots.run(&cue) else {
+            return;
+        };
+        let (Some(fade), seq, paused) = (run.fade.clone(), run.seq, run.paused_at.is_some()) else {
+            return;
+        };
+        let limits = cx.ws.settings.limits();
+        let rate = self.config.sample_rate().get();
+        // A level that goes on from there steps to where the curve is once the step is over.
+        let step = if paused { 0 } else { level::edit_frames(rate) };
+        let on = on && !paused;
+        if let Some(patch) = &fade.patch {
+            self.patch_fade_move((cue, seq), patch, to, (&fade.curve, step, on), cx);
+        }
+        for r in fade.ramps.iter().filter(|r| r.frames > 0) {
+            let Some(target) = self.slots.run_mut(&r.cue).filter(|t| t.seq == r.seq) else {
+                continue;
+            };
+            let Voice::Started { first, .. } = target.voice else {
+                continue;
+            };
+            let (voice, when) = (target.run, cx.now.max(target.committed).max(first));
+            let glide = match r.param.is_gain() {
+                true if when > first => step,
+                _ => 0,
+            };
+            let to = to.saturating_add(if on { glide } else { 0 });
+            let Some(level) = target.levels.get_mut(&r.param) else {
+                continue;
+            };
+            if level.owner != Some((cue, seq)) {
+                continue;
+            }
+            target.committed = when;
+            let into = to.saturating_sub(r.lead).min(r.frames);
+            let path = level.path.as_ref().map(|p| p.resumed(0.0));
+            let gain = match &path {
+                Some(path) => path.value(f64::from(r.from), into) as f32,
+                None if r.param.is_gain() => level::limit_gain(limits, r.gain_at(to, &fade.curve)),
+                None => r.gain_at(to, &fade.picture_curve),
+            };
+            *level = Level {
+                turn: level.turn,
+                path: path.map(|p| p.resumed(p.share_at(into))),
+                cause: level.cause,
+                ..Level::held(gain, when.saturating_add(glide), Some((cue, seq)))
+            };
+            let ramp = Action::Ramp {
+                cue: r.cue,
+                run: voice,
+                at: when,
+                param: r.param,
+                gain,
+                frames: glide,
+                curve: level.curve.clone(),
+            };
+            cx.out.push(level::with_shape(ramp, level, gain));
+        }
+        if on {
+            self.resume_fade(cue, cx.now, cx);
         }
     }
 

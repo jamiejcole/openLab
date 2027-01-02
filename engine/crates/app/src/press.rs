@@ -489,6 +489,7 @@ pub(crate) fn starts(action: &TransportAction) -> bool {
         | TransportAction::Resume { .. }
         | TransportAction::Load { .. }
         | TransportAction::Seek { .. }
+        | TransportAction::Scrub { .. }
         | TransportAction::Reset { .. }
         | TransportAction::RevertFade { .. }
         | TransportAction::TriggerReleased { .. }

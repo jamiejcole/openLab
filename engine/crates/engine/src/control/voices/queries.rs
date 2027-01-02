@@ -395,6 +395,20 @@ impl Voices {
                         (p.table.first()).map(|s| in_file(scale.master(s.start), Some(p.speed)));
                     return Some((r.cue, r.shown, p.total, at));
                 }
+                // Moved to a time (`rest` is then in master frames), its stream not made yet, or
+                // with nothing left to play there.
+                if let Phase::Waiting {
+                    prepared: None,
+                    start: Some(_),
+                    ..
+                } = &r.phase
+                    && r.moved
+                    && !r.relocated
+                    && let Some((table, _)) = &r.rest
+                {
+                    let at = (table.first()).map(|s| in_file(s.start, r.speed));
+                    return Some((r.cue, r.shown, total_frames(table), at));
+                }
                 let pos = r.position(t)?;
                 let left = r
                     .total

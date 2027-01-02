@@ -5,6 +5,7 @@
 
 pub mod active;
 mod lists;
+pub mod scrub;
 
 use eframe::egui::{Color32, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use openlab_core::protocol::WireCueState;

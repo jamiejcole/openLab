@@ -300,6 +300,45 @@ impl CueEngine {
         }
     }
 
+    /// The Fade is moved to `to` samples into its action: the levels it still moves are at once
+    /// what its curve has `glide` samples on, when they are there, held for
+    /// [`Self::patch_fade_resume`], or if they do not go on (`on`) what it has at `to`.
+    pub(super) fn patch_fade_move(
+        &mut self,
+        owner: (CueId, u64),
+        run: &PatchFadeRun,
+        to: SampleTime,
+        (curve, glide, on): (&RampCurve, SampleTime, bool),
+        cx: &mut Ctx,
+    ) {
+        let limits = cx.ws.settings.limits();
+        let Some(live) = self.patch_live.get_mut(&run.patch) else {
+            return;
+        };
+        let when = cx.now.max(live.committed);
+        for r in run.ramps.iter().filter(|r| r.frames > 0) {
+            let Some((level, _)) = live.levels.get_mut(&r.param) else {
+                continue;
+            };
+            if level.owner != Some(owner) {
+                continue;
+            }
+            live.committed = when;
+            let ahead = if on { glide } else { 0 };
+            let into = to.saturating_add(ahead).saturating_sub(r.lead);
+            let gain = level::limit_gain(limits, curve.gain(r.from, r.gain, into, r.frames));
+            *level = Level::held(gain, when.saturating_add(glide), Some(owner));
+            cx.out.push(Action::PatchRamp {
+                patch: run.patch,
+                at: when,
+                param: r.param,
+                gain: Some(gain),
+                frames: glide,
+                curve: RampCurve::LINEAR,
+            });
+        }
+    }
+
     /// A paused Fade on a patch resumes on `at`: its held levels carry on to where its plan
     /// ends (`length`: its action's length; `retimed`: a duration edit made it differ from the
     /// plan), with the action ending on `end` (`action_start`, `offset` as `resume_fade`'s).

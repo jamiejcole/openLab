@@ -215,6 +215,8 @@ pub struct Window {
     /// The inspector's height as last dragged: a window too short for it squeezes it, and it
     /// takes this back when the window grows again.
     pub inspector_height: f32,
+    /// The Active Cues rows' lines, and the one held.
+    pub scrub: super::sidebar::scrub::State,
     /// The most room the shown cart's tiles have asked for since it was shown, 0 for a cue list:
     /// as on the Mac, smaller tiles do not give the inspector its height back.
     cart_room: f32,
@@ -391,6 +393,7 @@ impl Window {
             list_room: None,
             rows_fit: false,
             inspector_height: INSPECTOR_HEIGHT,
+            scrub: Default::default(),
             cart_room: 0.0,
             below_go: egui::Rect::NOTHING,
             tools: super::tool_window::Frames::default(),

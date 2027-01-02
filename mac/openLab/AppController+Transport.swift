@@ -291,6 +291,8 @@ extension AppController {
     @discardableResult
     func panicNow(and far: WorkspaceStore?) -> Task<Result<OkBody, EngineError>, Never> {
         backstop.dismiss()
+        // A row's line still held is let go of with nothing told: the release would come after the panic.
+        for window in windows.values { window.sidebar.endScrub() }
         if let far, far.isRemote { run(.panic, on: far) }
         let (answers, answer) = AsyncStream.makeStream(of: Result<OkBody, EngineError>.self)
         session.panicAll(now: isModalUp()) { [weak self] result in
