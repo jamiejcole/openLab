@@ -30,8 +30,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 - A row that can go or move while the button is down has an id of its cue, patch or file, never of its place, or the press acts on another row: `ui.interact` with such an id, or `controls::keyed` for a row of controls (egui's own ids count the widgets before, inside `push_id` too).
 - A control draws with `crisp`, which keeps a disabled control's own measured colours instead of egui's fade.
 - Icons are the Mac's own SVG drawings, read from `mac/openLab/Assets.xcassets/Icons` and rasterised at the size shown (`ui/svg.rs`, `icons::drawing`); a few still drawn as shapes (`ui/icons.rs`).
-- All text is in `strings.rs`, in our own words.
-- Behaviour is the macOS app's; Ctrl stands where Command does.
+- All text is in `strings.rs`, in our own words. Behaviour is the macOS app's; Ctrl stands where Command does.
 
 ## Layers
 - `session.rs`: the sockets, token and reconnect, on a thread of its own; `supervisor.rs` (pure) with `processes.rs` finds, starts, watches and replaces the engine from that thread.
@@ -59,6 +58,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 - The app sleeps until a message, a key or the pointer wakes it, and draws about 30 times a second only while something plays.
 
 ## Where things go
+- Active Cues, its preview rows and moving a cue by its row (`ui/sidebar/active.rs`, `scrub.rs`): read `references/active-cues.md` before changing either.
 - An inspector tab: one file in `ui/inspector/`, a `Tab`, and its place in `tabs()`. A field that is typed in uses `typed()`, which keeps the draft and commits on Enter, Tab or a press elsewhere.
 - Typing ends as the main button goes down outside the field, whatever is pressed, in every window (`ui/typing.rs`, a plugin on the context). egui alone waits for a click, so a slider or handle dragged would keep the keys: Space no GO, and the old text taken after the drag.
   - The press waits a pass while the field takes or gives up its text, so what is pressed works on the value typed: two steps of undo. Keys after it in the same frame wait for it; Esc never waits.

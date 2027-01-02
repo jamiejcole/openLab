@@ -940,8 +940,8 @@ fn flow_17_panic_fades_and_cuts_show_and_audition_together_and_always_audition_s
 }
 
 /// A panic fades an Audition Preview as it does the rest: its mark stays until its sound has ended.
-/// Beside it another audition and a cue of the show, whose own preview is no row of Active Cues: the
-/// count over the list is the rows under it.
+/// Beside it another audition and a cue of the show, whose own preview adds no second row of Active
+/// Cues: the count over the list is the rows under it.
 #[test]
 fn a_panic_keeps_an_audition_previews_mark_until_its_sound_has_ended() {
     let mut s = show();
@@ -1413,4 +1413,31 @@ fn s13_an_auditioned_start_of_a_list_is_an_audition_go_there() {
     assert!(plays(&s, RAIN), "it plays on");
     let (in_house, in_phones) = heard(&mut s);
     assert!(in_house > 0.05 && in_phones > 0.05);
+}
+
+/// An Audition Preview's row of Active Cues says what it is and is moved by it; only it moves.
+#[test]
+fn scrubbing_flow_10_an_auditioned_cue_has_a_row_that_says_so_and_moves() {
+    let mut s = show();
+    in_headphones(&mut s);
+    click(&mut s, RAIN);
+    s.key(ALT, Key::V);
+    in_time(&mut s, "its preview", |s| auditions(s, RAIN));
+    s.advance(3.0);
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(&strings::active_count_tab(1));
+    let words = s.active_words(RAIN);
+    assert!(words.starts_with(strings::AUDITIONING), "{words}");
+    let cell = s.scrub_cell(RAIN);
+    s.button(Screen::along(cell, 0.3), true);
+    s.point(Screen::along(cell, 0.7));
+    assert!(s.scrub_line(RAIN).is_some_and(|l| (l - 0.7).abs() < 0.015));
+    s.button(Screen::along(cell, 0.7), false);
+    s.settle();
+    s.advance(0.1);
+    // The sound is 30 s long.
+    let at = s.store().progress.get(&cue(201)).map(|p| p.elapsed);
+    assert!(at.is_some_and(|at| (at - 21.1).abs() < 0.4), "{at:?}");
+    assert_eq!(s.store().state(cue(201)).state, WireCueState::Idle);
+    assert_eq!(heard(&mut s).0, 0.0, "nothing in the house");
 }

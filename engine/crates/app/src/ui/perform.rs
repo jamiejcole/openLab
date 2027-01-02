@@ -314,6 +314,11 @@ impl App {
     /// Every show of this computer panics, and another computer's whose window it was asked in, if
     /// this one may; its window says why not.
     pub(super) fn panic(&mut self, key: Option<DocKey>) {
+        // A row's line still held is let go of with nothing told: its release would come after
+        // the panic.
+        for window in &mut self.windows {
+            window.scrub.end();
+        }
         self.client.panic();
         if let Some(key) = key.filter(|k| self.doc(*k).is_some_and(Doc::is_remote)) {
             self.client.transport(key, TransportAction::PANIC);

@@ -1001,3 +1001,32 @@ fn a_pasted_group_mode_takes_the_crossfade_with_it() {
         })
     );
 }
+
+/// A previewed cue's Active Cues row keeps its place when the cue then runs, and when its run ends
+/// under the preview.
+#[test]
+fn a_previewed_cue_has_a_row_that_keeps_its_place_as_it_runs() {
+    let (mut held, _, _) = small_show();
+    let state = |cue, state| RuntimeChange::CueState {
+        crossfade: Default::default(),
+        cue,
+        state,
+        reason: None,
+        tailing: false,
+    };
+    let preview = |cue, active| RuntimeChange::Preview {
+        cue,
+        active,
+        fading: false,
+    };
+    let [first, second] = [cue_id(1), cue_id(2)];
+    runtime(&mut held, vec![preview(second, true)]);
+    runtime(&mut held, vec![state(first, WireCueState::Running)]);
+    runtime(&mut held, vec![state(second, WireCueState::Running)]);
+    assert!(held.started(second) < held.started(first));
+    runtime(&mut held, vec![state(second, WireCueState::Idle)]);
+    assert!(held.started(second) > 0, "the preview has its row yet");
+    assert!(held.started(second) < held.started(first));
+    runtime(&mut held, vec![preview(second, false)]);
+    assert_eq!(held.started(second), 0);
+}

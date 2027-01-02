@@ -254,6 +254,10 @@ pub const ROW_CROSSFADING: &str = ", crossfading out";
 /// Ends what an auditioning cue's row is read out as.
 pub const ROW_AUDITIONING: &str = ", auditioning";
 pub const AUDITIONING: &str = "Auditioning";
+/// What an Active Cues row leads with: a preview with no run of its own, and a cue in its
+/// post-wait.
+pub const PREVIEWING: &str = "Previewing";
+pub const POST_WAITING: &str = "Post-waiting";
 pub const AUDITIONING_PAUSED: &str = "Auditioning, paused";
 pub const GO_AUDITIONS: &str = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu on the computer that runs the show.";
 /// The GO button's word while always audition is on.
@@ -2193,6 +2197,11 @@ pub fn active_times(gone: &str, left: Option<&str>) -> String {
         Some(left) => format!("{gone}  -{left}"),
         None => gone.to_owned(),
     }
+}
+
+/// An Active Cues row where the word and both times do not fit.
+pub fn active_left(word: &str, left: &str) -> String {
+    format!("{word}  -{left}")
 }
 
 pub const NO_ACTIVE_CUES: &str = "No cues are running. Press GO to start one.";

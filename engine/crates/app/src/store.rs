@@ -605,7 +605,7 @@ impl Store {
         })
     }
 
-    /// Which active cues started before which: a cue with a lower number did.
+    /// Which active and previewed cues started before which: a cue with a lower number did.
     pub fn started(&self, cue: CueId) -> u64 {
         self.started.get(&cue).copied().unwrap_or_default()
     }
@@ -1170,10 +1170,13 @@ impl Store {
                     cue,
                     crossfade == Some(WireCrossfade::Out),
                 );
+                // A previewed cue has its row already: it keeps its place.
                 if !is_active(state) {
-                    self.started.remove(&cue);
+                    if !self.previewing.contains(&cue) {
+                        self.started.remove(&cue);
+                    }
                 } else if !is_active(self.state(cue).state) {
-                    self.started.insert(cue, self.runtime_seq);
+                    self.started.entry(cue).or_insert(self.runtime_seq);
                 }
                 if state == WireCueState::Idle {
                     self.states.remove(&cue);
@@ -1229,6 +1232,11 @@ impl Store {
             } => {
                 set(&mut self.previews_fading, cue, active && fading);
                 set(&mut self.previewing, cue, active);
+                if active {
+                    self.started.entry(cue).or_insert(self.runtime_seq);
+                } else if !is_active(self.state(cue).state) {
+                    self.started.remove(&cue);
+                }
                 if !active && !is_running(self.state(cue).state) {
                     self.progress.remove(&cue);
                 }
