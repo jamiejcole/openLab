@@ -555,3 +555,37 @@ fn a_flood_of_panics_of_all_times_waits_as_two() {
     assert_eq!(behind.engine.panic_end(), None);
     assert!(!behind.engine.has_active_cues());
 }
+
+/// Starts that failed are answered in the order they are told, ahead of all else that waits, whether told
+/// together or one call after another: what follows from each comes in that order.
+#[test]
+fn failed_starts_told_while_behind_are_answered_in_their_order() {
+    let sounds = [SOUND, HELD, KEY, IN_GROUP];
+    let (_, mut behind) = sides(&sounds, 0.0);
+    let failed = |n: u128| Input::StartFailed {
+        cue: id(n),
+        run: behind.engine.run_of(id(n)).unwrap(),
+        reason: BrokenReason::StreamFailed,
+    };
+    let told = sounds.map(failed);
+    let later = Input::Start { cue: id(CHAIN) };
+    let mut said = behind.engine.handle(&behind.ws, later, 11);
+    let [a, b, c, d] = told;
+    for inputs in [vec![a, b], vec![c, d]] {
+        let input = Input::Each { inputs };
+        said.extend(behind.engine.handle(&behind.ws, input, 11));
+    }
+    assert!(behind.engine.is_behind());
+    while behind.engine.is_behind() {
+        said.extend(behind.engine.handle(&behind.ws, Input::Tick, 11));
+    }
+    let news = |a: &Action| match a {
+        Action::StateChanged { cue, .. } => Some(*cue),
+        _ => None,
+    };
+    let mut order: Vec<_> = (said.iter().filter_map(news))
+        .filter(|cue| sounds.map(id).contains(cue) || *cue == id(CHAIN))
+        .collect();
+    order.dedup();
+    assert_eq!(order, [SOUND, HELD, KEY, IN_GROUP, CHAIN].map(id));
+}
