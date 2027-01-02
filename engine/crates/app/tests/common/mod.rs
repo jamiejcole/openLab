@@ -2150,6 +2150,18 @@ pub fn make_movie(
     }
 }
 
+/// A PNG still made at `path` by the stage host, or why this machine cannot make it.
+pub fn make_still(host: &Path, path: &Path) -> Result<(), String> {
+    let mut tool = std::process::Command::new(host);
+    tool.arg("--make-test-media").arg("png").arg(path);
+    let out = run_tool(tool)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
 /// Whether `movie` is decoded reliably here, so a test may count on its frames being drawn:
 /// by a software decoder (as the stage host's `--test-decoder` finds the system picks for
 /// it), or by the video hardware of a machine that is not virtual. A Mac's paravirtual

@@ -18434,6 +18434,51 @@ fn scrubbing_flow_2_a_press_drag_and_release_moves_the_cue_once_on_letting_go() 
 }
 
 #[test]
+fn scrubbing_flow_2_a_release_off_the_row_leaves_no_line() {
+    let (mut s, _, title) = a_long_sound(10.0);
+    let cell = s.scrub_cell(&title);
+    s.button(Screen::along(cell, 0.5), true);
+    s.point(Screen::along(cell, -0.5));
+    s.button(Screen::along(cell, -0.5), false);
+    s.settle();
+    assert_eq!(s.scrub_line(&title), None, "let go off the row");
+    assert!(s.scrub_lines().is_empty());
+}
+
+/// The sidebar dragged from its default width to its narrowest.
+fn narrow_sidebar(s: &mut Screen, title: &str) {
+    let edge = s.scrub_cell(title).left() - 17.0;
+    s.button(egui::pos2(edge, 400.0), true);
+    s.point(egui::pos2(edge + 60.0, 400.0));
+    s.button(egui::pos2(edge + 60.0, 400.0), false);
+    s.settle();
+    assert!(s.scrub_cell(title).width() < 220.0);
+}
+
+/// At the narrowest sidebar a held row drops its state word and keeps both times.
+#[test]
+fn a_held_row_too_narrow_for_its_word_keeps_both_times() {
+    use openlab_core::protocol::TransportAction as T;
+    let (mut s, id, title) = a_long_sound(10.0);
+    transport(&mut s, T::Pause { cue: id });
+    s.advance(0.1);
+    narrow_sidebar(&mut s, &title);
+    let rest = s.active_words(&title);
+    assert!(rest.starts_with("Paused  -00:"), "the word stays: {rest}");
+    let cell = s.scrub_cell(&title);
+    s.button(Screen::along(cell, 0.75), true);
+    assert_eq!(s.active_words(&title), "00:45.00  -00:15.00");
+    s.button(Screen::along(cell, 0.75), false);
+    s.settle();
+    s.advance(0.1);
+    let after = s.active_words(&title);
+    assert!(
+        after.starts_with("Paused  -00:"),
+        "the word is back: {after}"
+    );
+}
+
+#[test]
 fn scrubbing_flow_3_a_paused_cue_stays_paused_at_the_new_point_and_resumes_there() {
     use openlab_core::protocol::TransportAction as T;
     let (mut s, id, title) = a_long_sound(10.0);
@@ -18448,6 +18493,40 @@ fn scrubbing_flow_3_a_paused_cue_stays_paused_at_the_new_point_and_resumes_there
     transport(&mut s, T::Resume { cue: id });
     s.advance(2.0);
     near_time(&s, id, 47.0);
+}
+
+/// A paused Video cue moved by its row shows the frame of the point it was moved to, and stays
+/// paused (the test movie's frames carry their numbers, 25 a second).
+#[test]
+fn scrubbing_flow_3_a_paused_video_cue_shows_the_frame_of_the_new_point() {
+    use openlab_core::protocol::TransportAction as T;
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movie = s.dir.path().join("clip.mov");
+    if let Err(why) = common::make_movie(&host, &movie, "h264", 100, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    if !common::stage_required() && common::decodes_reliably(&host, &movie) != Ok(true) {
+        return common::skip("the movie decodes in a virtual machine's hardware");
+    }
+    s.drop_files(&[movie]);
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    let id = s.window().rows.all()[0].cue;
+    let title = title_of(&s, id);
+    start_cue(&mut s, id);
+    s.advance(0.5);
+    transport(&mut s, T::Pause { cue: id });
+    s.advance(0.1);
+    show_active(&mut s, 1);
+    // 4 s long: 3 s in is frame 75.
+    scrub_row(&mut s, &title, 0.2, 0.75);
+    s.advance(1.0);
+    near_time(&s, id, 3.0);
+    assert_eq!(s.store().state(id).state, WireCueState::Paused);
+    let frame = display_frame(&mut s).expect("the movie is on V1");
+    assert!((74..=76).contains(&frame), "{frame}");
 }
 
 #[test]
@@ -18647,6 +18726,108 @@ fn scrubbing_flow_6_waits_fades_and_post_waits_move_too() {
     assert!(words.starts_with("Post-waiting  -00:0"), "{words}");
     s.advance(3.5);
     assert!(playing(&s, next), "the continue came at the moved end");
+}
+
+#[test]
+fn scrubbing_flow_6_a_network_cue_that_sends_over_a_time_moves() {
+    use openlab_core::protocol::TransportAction as T;
+    let (mut s, socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "20");
+    let id = s.window().selection.one().unwrap();
+    let title = title_of(&s, id);
+    transport(
+        &mut s,
+        T::Start {
+            cue: id,
+            audition: false,
+        },
+    );
+    s.advance(2.0);
+    show_active(&mut s, 1);
+    received(&socket);
+    scrub_row(&mut s, &title, 0.2, 0.75);
+    near_time(&s, id, 15.1);
+    s.advance(0.5);
+    let sent = received(&socket);
+    let last = sent.last().expect("it goes on sending");
+    let value: f64 = last.rsplit(':').next().unwrap().parse().unwrap();
+    assert!((value - 0.78).abs() < 0.03, "{last}");
+    s.advance(5.0);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle, "on time");
+}
+
+/// A workspace with a display and a PNG still dropped on it; the still's id and title. `None`, the
+/// test skipped, without the stage host.
+fn with_still() -> Option<(Screen, CueId, String)> {
+    let Some(host) = common::stage_host() else {
+        common::skip("openlab-stage is not built beside the test engine");
+        return None;
+    };
+    let mut s = Screen::workspace_with_display();
+    let still = s.dir.path().join("card.png");
+    if let Err(why) = common::make_still(&host, &still) {
+        common::skip(&format!("no test still here: {why}"));
+        return None;
+    }
+    s.drop_files(&[still]);
+    s.until("the still", |s| !s.window().rows.all().is_empty());
+    s.settle();
+    let id = s.window().rows.all()[0].cue;
+    let title = title_of(&s, id);
+    Some((s, id, title))
+}
+
+#[test]
+fn scrubbing_flow_6_a_still_with_a_length_moves() {
+    let Some((mut s, id, title)) = with_still() else {
+        return;
+    };
+    let length = ("duration".to_owned(), serde_json::json!(20.0));
+    let value = serde_json::Map::from_iter([length]);
+    prop(&mut s, id, CueProperty::KindFields { value });
+    start_cue(&mut s, id);
+    s.advance(2.0);
+    show_active(&mut s, 1);
+    scrub_row(&mut s, &title, 0.2, 0.75);
+    near_time(&s, id, 15.1);
+    s.advance(5.2);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle, "on time");
+}
+
+#[test]
+fn scrubbing_flow_9_an_endless_still_has_no_line_and_a_press_sends_nothing() {
+    let Some((mut s, id, title)) = with_still() else {
+        return;
+    };
+    start_cue(&mut s, id);
+    s.advance(2.0);
+    show_active(&mut s, 1);
+    takes_no_press(&mut s, id, &title);
+}
+
+#[test]
+fn scrubbing_flow_9_a_microphone_has_no_line_and_a_press_sends_nothing() {
+    let (mut s, id) = mic_on(2);
+    let title = title_of(&s, id);
+    start_cue(&mut s, id);
+    s.advance(2.0);
+    show_active(&mut s, 1);
+    takes_no_press(&mut s, id, &title);
+}
+
+/// A press and release on the row of `id`, which has no length: no line, and the engine is sent
+/// nothing.
+fn takes_no_press(s: &mut Screen, id: CueId, title: &str) {
+    assert_eq!(s.store().state(id).state, WireCueState::Running);
+    let cell = s.scrub_cell(title);
+    s.point(Screen::along(cell, 0.5));
+    assert!(s.scrub_lines().is_empty());
+    s.settle();
+    s.button(Screen::along(cell, 0.75), true);
+    assert!(s.scrub_lines().is_empty());
+    s.button(Screen::along(cell, 0.75), false);
+    assert_eq!(s.h.state().client.waiting(), 0, "nothing was sent");
+    assert!(s.scrub_lines().is_empty());
 }
 
 #[test]

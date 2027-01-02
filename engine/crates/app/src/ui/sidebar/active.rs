@@ -243,14 +243,15 @@ fn row(
     } else {
         String::new()
     };
+    let both = times;
     let mut times = match &word {
-        Some(word) => format!("{word}  {times}"),
-        None => times,
+        Some(word) => format!("{word}  {both}"),
+        None => both.clone(),
     };
     let under = top + TITLE + 1.0;
     let font = FontId::monospace(11.0);
     // A time is never cut short: where the word and both times do not fit, the row reads the word
-    // and the time left.
+    // and the time left, or, while it is held, both times: they say where the pointer is.
     if let (Some(word), Some(left)) = (&word, &left) {
         let width = painter
             .layout_no_wrap(times.clone(), font.clone(), look.dim)
@@ -258,7 +259,10 @@ fn row(
             .x;
         // The Mac's field keeps 2 points each side of its words.
         if width + 4.0 > text.width() {
-            times = strings::active_left(word, left);
+            times = match held_at {
+                Some(_) => both,
+                None => strings::active_left(word, left),
+            };
         }
     }
 
