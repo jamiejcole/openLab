@@ -353,11 +353,23 @@ final class RemoteShowTests: XCTestCase {
             return XCTFail("add")
         }
         guard case .success = await host.store.transport(.start(cue: wait)) else { return XCTFail("start") }
-        func row(_ wc: WorkspaceWindowController) throws -> ActiveCueCell {
+        // A cue with nothing left but its post-wait.
+        let tail = ModelID("00000000-0000-0000-0000-0000000005c2")
+        var memo = TestSnapshots.cueJSON(
+            id: tail.raw, number: "98", name: "Tail", kind: .object(["type": .string("memo")]), postWait: 40,
+            continueMode: "auto_continue")
+        memo.set("triggers", .object(["hotkey": .null, "osc": .null]))
+        memo.set("second_trigger", .string("nothing"))
+        memo.set("second_trigger_on_release", .bool(false))
+        guard case .success = await host.store.send(command: .addCue(memo, list: list, parent: nil, index: 1)),
+            case .success = await host.store.transport(.start(cue: tail))
+        else { return XCTFail("tail") }
+        func row(_ wc: WorkspaceWindowController, _ cue: ModelID? = nil) throws -> ActiveCueCell {
+            let cue = cue ?? wait
             wc.setVisible(.sidebar, true)
             wc.sidebar.showTab(1)
             wc.window?.layoutIfNeeded()
-            let index = try XCTUnwrap(wc.sidebar.activeCues.firstIndex(of: wait))
+            let index = try XCTUnwrap(wc.sidebar.activeCues.firstIndex(of: cue))
             let cell = try XCTUnwrap(
                 wc.sidebar.activeTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? ActiveCueCell)
             cell.layoutSubtreeIfNeeded()
@@ -377,8 +389,15 @@ final class RemoteShowTests: XCTestCase {
         watched.mouseEntered(with: try watched.mouse(.mouseMoved, at: 0.5))
         XCTAssertTrue(watched.line.isHidden, "no line for one who may only watch")
         watched.mouseDown(with: try watched.mouse(.leftMouseDown, at: 0.5))
-        watched.mouseUp(with: try watched.mouse(.leftMouseUp, at: 0.5))
+        watched.enclosingScrollView?.mouseUp(with: try watched.mouse(.leftMouseUp, at: 0.5))
         XCTAssertNil(remote.sidebar.scrubHold)
+        await soon("the guest sees the post-wait") {
+            remote.sidebar.activeCues.contains(tail) && remote.store.waits[tail]?[.postWait] != nil
+        }
+        let waiting = try row(remote, tail)
+        XCTAssertTrue(waiting.line.isHidden)
+        XCTAssertTrue(waiting.times.stringValue.contains("-00:3"), "its times: \(waiting.times.stringValue)")
+        XCTAssertGreaterThan(waiting.bar.doubleValue, 0.05, "and its bar")
         try await booth.engine.advance(seconds: 1)
         await soon("the press did nothing") { gone(host) > 5.5 }
         XCTAssertLessThan(gone(host), 7)
@@ -387,10 +406,10 @@ final class RemoteShowTests: XCTestCase {
         await soon("the guest may control") { remote.sidebar.scrubSpan(wait) != nil }
         let cell = try row(remote)
         cell.mouseDown(with: try cell.mouse(.leftMouseDown, at: 0.5))
-        cell.mouseDragged(with: try cell.mouse(.leftMouseDragged, at: 0.75))
+        cell.enclosingScrollView?.mouseDragged(with: try cell.mouse(.leftMouseDragged, at: 0.75))
         cell.layoutSubtreeIfNeeded()
         XCTAssertEqual(cell.line.frame.midX / cell.bounds.width, 0.75, accuracy: 0.01)
-        cell.mouseUp(with: try cell.mouse(.leftMouseUp, at: 0.75))
+        cell.enclosingScrollView?.mouseUp(with: try cell.mouse(.leftMouseUp, at: 0.75))
         let there = await eventually {
             try? await self.booth.engine.advance(seconds: 0.05)
             return gone(host) >= 44.5 && gone(remote) >= 44.5

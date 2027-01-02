@@ -49,7 +49,8 @@ final class ActiveCueBar: NSView {
 }
 
 /// An Active Cues row's line of words and times. Where the word and both times do not fit (a long word, a
-/// narrow sidebar), it reads the word and the time left, never a time cut short.
+/// narrow sidebar), it reads `brief`, never a time cut short: the word and the time left, or, while the row
+/// is held, both times.
 final class ActiveCueTimes: NSTextField {
     private var whole = ""
     private var brief: String?
@@ -193,7 +194,7 @@ final class ActiveCueCell: NSTableCellView {
     }
 
     override func mouseEntered(with event: NSEvent) { scrubber?.scrubHover(self, inside: true) }
-    override func mouseMoved(with event: NSEvent) { scrubber?.scrubHover(self, inside: true) }
+    override func mouseMoved(with event: NSEvent) { scrubber?.scrubMoved(self) }
     override func mouseExited(with event: NSEvent) { scrubber?.scrubHover(self, inside: false) }
 
     override func mouseDown(with event: NSEvent) {
@@ -201,8 +202,6 @@ final class ActiveCueCell: NSTableCellView {
         guard !event.modifierFlags.contains(.control) else { return }
         scrubber?.scrubPress(self, with: event)
     }
-    override func mouseDragged(with event: NSEvent) { scrubber?.scrubDrag(with: event) }
-    override func mouseUp(with event: NSEvent) { scrubber?.scrubRelease(with: event) }
 }
 
 /// One Cue Lists row: a list's name with a triangle that opens it, or under an open list one of its
@@ -490,7 +489,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var settingSelection = false
     private var sub: AnyCancellable?
     private let listScroll = NSScrollView()
-    private let activeScroll = NSScrollView()
+    private let activeScroll = ActiveCueScrollView()
 
     init(store: WorkspaceStore, activeTable: NSTableView = NSTableView()) {
         self.store = store
@@ -547,6 +546,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
         configure(listTable, id: AX.sidebarList, label: loc("sidebar.list.label"), scroll: listScroll)
         listTable.rowHeight = Self.listRowHeight
+        activeScroll.scrubber = self
         configure(activeTable, id: AX.sidebarActive, label: loc("sidebar.active.label"), scroll: activeScroll)
         activeTable.rowHeight = 64
         activeTable.selectionHighlightStyle = .none
@@ -1524,18 +1524,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             left = times == nil ? nil : remaining.map { "-\(CueTime.running($0))" }
             let total = barGone + (remaining ?? 0)
             fraction = times != nil && remaining != nil && total > 0 ? min(1, barGone / total) : 0
-        } else if let span, span.of == .postWait {
-            // The post-wait counts here, and says it is one.
+        } else if state == .postWaiting || paused, let wait = store.waits[id]?[.postWait] {
+            // The post-wait counts here, and says it is one, whether or not the row can be moved.
             (counts, leads) = (true, true)
-            let at = heldAt ?? span.at
-            times = Self.timesText(elapsed: at, remaining: span.length - at)
-            left = "-\(CueTime.running(span.length - at))"
-            fraction = at / span.length
+            let length = wait.elapsed + wait.remaining
+            let at = heldAt ?? wait.elapsed
+            times = Self.timesText(elapsed: at, remaining: length - at)
+            left = "-\(CueTime.running(length - at))"
+            fraction = length > 0 ? min(1, max(0, at / length)) : 0
         }
         let lead = leads ? label : nil
         cell.times.show(
             counts ? [lead, times].compactMap { $0 }.joined(separator: "  ") : label,
-            brief: lead.flatMap { word in left.map { "\(word)  \($0)" } })
+            // A held row drops the word rather than a time: both say where the pointer is.
+            brief: lead.flatMap { word in heldAt != nil ? times : left.map { "\(word)  \($0)" } })
         cell.bar.doubleValue = fraction
         cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
         cell.stripe.layer?.backgroundColor =

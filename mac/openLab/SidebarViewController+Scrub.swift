@@ -13,6 +13,26 @@ final class ActiveCueScrubLine: NSView {
     }
 }
 
+/// The Active Cues tab's scroll view, which takes every press on a row off its buttons. A press's drag
+/// and release go to the view that had the press only while it stays in its window, and a table that
+/// reloads takes its rows out; this view stays.
+final class ActiveCueScrollView: NSScrollView {
+    weak var scrubber: SidebarViewController?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit is ActiveCueCell ? self : hit
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let at = superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        (super.hitTest(at) as? ActiveCueCell)?.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) { scrubber?.scrubDrag(with: event) }
+    override func mouseUp(with event: NSEvent) { scrubber?.scrubRelease(with: event) }
+}
+
 /// What an Active Cues row counts and can be moved in: which time (`scrub`'s `of`), how long it is
 /// and how far the cue is into it, in seconds.
 struct ScrubSpan: Equatable {
@@ -73,15 +93,35 @@ extension SidebarViewController {
 
     // MARK: Pointer
 
-    /// The pointer moved over `cell`'s row, or left it (`inside` false). A move with no button down also
-    /// ends a hold whose release never came.
+    /// The pointer moved over `cell`'s row, or left it (`inside` false). While a row is held this changes
+    /// nothing: AppKit may say a row was entered or left as rows are rebuilt under the held button.
     func scrubHover(_ cell: ActiveCueCell, inside: Bool) {
-        if inside, scrubHold != nil { endScrub() }
-        let cue = inside ? cell.cue : nil
+        // The row left may be told of after the row entered: only the row that has the line loses it.
+        guard scrubHold == nil, inside || cell.cue == hoveredCue else { return }
+        setHover(inside ? cell.cue : nil)
+    }
+
+    /// A move with no button down: a hold whose release never came ends here, telling nothing.
+    func scrubMoved(_ cell: ActiveCueCell) {
+        endScrub()
+        scrubHover(cell, inside: true)
+    }
+
+    private func setHover(_ cue: ModelID?) {
         guard cue != hoveredCue else { return }
         let old = hoveredCue
         hoveredCue = cue
         redraw(Set([old, cue].compactMap { $0 }))
+    }
+
+    /// The cue whose row the pointer of `event` is on, in what shows of the list.
+    private func cueUnder(_ event: NSEvent) -> ModelID? {
+        let point = activeTable.convert(event.locationInWindow, from: nil)
+        let row = activeTable.row(at: point)
+        guard activeTable.visibleRect.contains(point), activeCues.indices.contains(row),
+            activeTable.frameOfCell(atColumn: 0, row: row).contains(point)
+        else { return nil }
+        return activeCues[row]
     }
 
     /// The rows moved under a still pointer: no line until it moves again.
@@ -99,7 +139,7 @@ extension SidebarViewController {
         }
         let start = cell.convert(NSPoint.zero, to: activeTable).x
         scrubHold = ScrubHold(cue: cue, of: span.of, start: start, width: cell.bounds.width, fraction: 0)
-        hoveredCue = cue
+        setHover(nil)
         scrubDrag(with: event)
     }
 
@@ -121,7 +161,9 @@ extension SidebarViewController {
         if let span, span.of == hold.of, !activeTable.isHiddenOrHasHiddenAncestor {
             onCueAction?(.scrub(cue: hold.cue, to: hold.fraction * span.length, of: span.of))
         }
-        redraw([hold.cue])
+        // The line stays only where the pointer was let go over a row.
+        hoveredCue = cueUnder(event)
+        redraw(Set([hold.cue, hoveredCue].compactMap { $0 }))
     }
 
     /// Ends a hold and tells nothing: Esc, the window closing, or the row no longer counting what was held.

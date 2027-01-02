@@ -2066,10 +2066,10 @@ final class ScenarioRunner {
         case "press":
             heldRow = (cell, frame)
             cell.mouseDown(with: event)
-        case "drag": cell.mouseDragged(with: event)
+        case "drag": sidebar.activeTable.enclosingScrollView?.mouseDragged(with: event)
         case "release":
             heldRow = nil
-            cell.mouseUp(with: event)
+            sidebar.activeTable.enclosingScrollView?.mouseUp(with: event)
         default: cell.mouseMoved(with: event)
         }
         note("active_row \(node.cue.displayName) \(mouse) at \(at): line \(cell.line.isHidden ? "hidden" : "shown")")

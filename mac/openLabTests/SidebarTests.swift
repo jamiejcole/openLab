@@ -1642,7 +1642,7 @@ final class ScrubFlowTests: XCTestCase {
         XCTAssertEqual(scrubs().count, 2)
         // A press anywhere off the buttons is the row's, the words included.
         let words = again.convert(NSPoint(x: again.title.bounds.midX, y: again.title.bounds.midY), from: again.title)
-        XCTAssertTrue(wc.window?.contentView?.hitTest(again.convert(words, to: nil)) === again)
+        XCTAssertTrue(wc.window?.contentView?.hitTest(again.convert(words, to: nil)) is ActiveCueScrollView)
     }
 
     func testFlow3APausedCueStaysPausedAtTheNewPointAndResumesThere() async throws {
@@ -1884,6 +1884,74 @@ final class ScrubFlowTests: XCTestCase {
         XCTAssertLessThan(elapsed(2), 10)
     }
 
+    /// Let go off the row, over another row or none, the line goes with the pointer; let go on it, it stays.
+    func testAfterAReleaseTheLineStandsOnlyWhereThePointerIs() async throws {
+        try await open([Self.cue(1, "First", Self.audio()), Self.cue(2, "Second", Self.audio())])
+        try await run(1, for: 2)
+        try await run(2, for: 2)
+        try move(over: 1)
+        var row = try press(1, at: 0.5)
+        try await release(row, at: 0.25)
+        XCTAssertNotNil(try lineAt(1), "let go on the row")
+        // Past the row's end, and out of the sidebar.
+        row = try press(1, at: 0.5)
+        try drag(row, to: -0.5)
+        try await release(row, at: -0.5)
+        XCTAssertNil(try lineAt(1), "let go off the row")
+        XCTAssertNil(try lineAt(2))
+        // Over the other row.
+        row = try press(1, at: 0.5)
+        let other = try cell(2)
+        let there = other.convert(NSPoint(x: other.bounds.midX, y: other.bounds.midY), to: nil)
+        try send(.leftMouseDragged, there)
+        try send(.leftMouseUp, there)
+        _ = await answer?.value
+        XCTAssertNil(try lineAt(1), "the held row's line goes")
+        XCTAssertNotNil(try lineAt(2), "the pointer is over this one")
+    }
+
+    /// AppKit may tell of rows entered and left while a button is held, as rows are rebuilt under it; and
+    /// it gives a press's drag and release only to a view that stayed in its window.
+    func testAHeldRowIsNotEndedOrMovedByRowsEnteredOrRebuilt() async throws {
+        try await open([Self.cue(1, "First", Self.audio()), Self.cue(2, "Second", Self.audio())])
+        try await run(1, for: 2)
+        try await run(2, for: 2)
+        let row = try press(1, at: 0.5)
+        XCTAssertTrue(pressed is ActiveCueScrollView, "a view no reload takes out of the window")
+        try drag(row, to: 0.25)
+        let other = try cell(2)
+        other.mouseEntered(with: try mouse(.mouseMoved, at: point(other, 0.8)))
+        other.mouseExited(with: try mouse(.mouseMoved, at: point(other, 0.8)))
+        XCTAssertEqual(side.scrubHold?.cue, Self.id(1))
+        XCTAssertTrue(try cell(2).line.isHidden, "no line on a row passed over")
+        side.activeTable.reloadData()
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 0.25, accuracy: 0.01)
+        try await release(row, at: 0.25)
+        XCTAssertEqual(told, [.scrub(cue: Self.id(1), to: 15, of: .action)])
+    }
+
+    /// At the narrowest sidebar a held row drops its state word and keeps both times.
+    func testAHeldRowTooNarrowForItsWordKeepsBothTimes() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio())])
+        try await run(1, for: 10)
+        _ = await store.transport(.pause(cue: Self.id(1)))
+        await soon { self.store.cueStates[Self.id(1)]?.state == .paused }
+        wc.sidebarWidthConstraint?.constant = SidebarViewController.minWidth
+        try await play(0.1)
+        let word = CueStateStyle.style(for: .paused).label
+        let rest = try times(1)
+        XCTAssertTrue(rest.hasPrefix(word), "at rest the word stays: \(rest)")
+        let row = try press(1, at: 0.75)
+        XCTAssertEqual(try times(1), counted(45, 15))
+        let field = try cell(1).times
+        XCTAssertLessThanOrEqual(
+            (field.stringValue as NSString).size(withAttributes: [.font: try XCTUnwrap(field.font)]).width + 4,
+            field.frame.width, "whole")
+        try await release(row, at: 0.75)
+        let after = try times(1)
+        XCTAssertTrue(after.hasPrefix(word), "the word is back: \(after)")
+    }
+
     func testFlow9RowsWithNoLengthShowNoLineAndTheButtonsAndEscWorkAsBefore() async throws {
         let still: JSONValue = .object([
             "type": .string("group"), "mode": .object(["type": .string("start_first_and_enter")]),
@@ -2007,7 +2075,27 @@ final class ScrubFlowTests: XCTestCase {
     }
 }
 
+extension WorkspaceWindowController {
+    /// `cue`'s row of Active Cues, the sidebar shown on that tab.
+    func activeRow(_ cue: ModelID) throws -> ActiveCueCell {
+        setVisible(.sidebar, true)
+        sidebar.showTab(1)
+        window?.layoutIfNeeded()
+        let row = try XCTUnwrap(sidebar.activeCues.firstIndex(of: cue), "an Active Cues row")
+        let cell = try XCTUnwrap(
+            sidebar.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell)
+        cell.layoutSubtreeIfNeeded()
+        return cell
+    }
+}
+
 extension ActiveCueCell {
+    /// A click at `fraction` along the row, the release going to the view that has it in the app.
+    func click(at fraction: Double) throws {
+        mouseDown(with: try mouse(.leftMouseDown, at: fraction))
+        enclosingScrollView?.mouseUp(with: try mouse(.leftMouseUp, at: fraction))
+    }
+
     /// A mouse event at `fraction` along the row, as the window would give it.
     func mouse(_ type: NSEvent.EventType, at fraction: Double) throws -> NSEvent {
         let point = convert(NSPoint(x: bounds.width * fraction, y: bounds.height / 2), to: nil)

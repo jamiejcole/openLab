@@ -616,7 +616,7 @@ final class VideoCueTests: XCTestCase {
             wc.sidebar.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell)
         cell.layoutSubtreeIfNeeded()
         cell.mouseDown(with: try cell.mouse(.leftMouseDown, at: 0.75))
-        cell.mouseUp(with: try cell.mouse(.leftMouseUp, at: 0.75))
+        cell.enclosingScrollView?.mouseUp(with: try cell.mouse(.leftMouseUp, at: 0.75))
         // 4 s long: 3 s in is frame 75.
         var shown = -1
         let there = await eventually {
@@ -627,6 +627,41 @@ final class VideoCueTests: XCTestCase {
         XCTAssertTrue(there, "the display shows frame \(shown)")
         XCTAssertEqual(store.cueStates[Self.movie]?.state, .paused)
         XCTAssertEqual(store.progress[Self.movie]?.elapsed ?? -1, 3, accuracy: 0.1)
+    }
+
+    /// A still with a length moves by its row like any cue with one.
+    func testFlow6AStillWithALengthMoves() async throws {
+        try await openVideoShow()
+        await soon { self.store.mediaDurations[Self.timedStill]?.picture?.type == "still" }
+        click(Self.timedStill)
+        try await go()
+        try await play(0.5)
+        await soon("it has a row that can move") { self.wc.sidebar.scrubSpan(Self.timedStill) != nil }
+        let length = try XCTUnwrap(wc.sidebar.scrubSpan(Self.timedStill)).length
+        try wc.activeRow(Self.timedStill).click(at: 0.75)
+        await sync()
+        try await play(0.1)
+        await soon("moved to three quarters: \(store.progress[Self.timedStill]?.elapsed ?? -1) of \(length)") {
+            abs((self.store.progress[Self.timedStill]?.elapsed ?? 0) - (0.75 * length + 0.1)) < 0.05
+        }
+    }
+
+    /// A still with no length has a row, no line, and a press on it tells nothing.
+    func testFlow9AnEndlessStillHasNoLineAndAPressSendsNothing() async throws {
+        try await openVideoShow()
+        await soon { self.store.mediaDurations[Self.still]?.picture?.type == "still" }
+        var told: [TransportAction] = []
+        wc.onCueAction = { told.append($0) }
+        click(Self.still)
+        try await go()
+        try await play(1)
+        await soon("the still has a row") { self.wc.sidebar.activeCues.contains(Self.still) }
+        let cell = try wc.activeRow(Self.still)
+        cell.mouseMoved(with: try cell.mouse(.mouseMoved, at: 0.5))
+        XCTAssertTrue(cell.line.isHidden)
+        try cell.click(at: 0.75)
+        XCTAssertNil(wc.sidebar.scrubHold)
+        XCTAssertEqual(told, [])
     }
 
     /// #642 flow: a stage's Remove on the Video page while a cue plays on it is refused: the page
