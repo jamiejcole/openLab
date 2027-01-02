@@ -105,6 +105,16 @@ impl CueEngine {
         }
     }
 
+    /// Whether the Playlist group `group` takes `child` as the cue it is on, told so now
+    /// ([`Input::PlaylistGo`](super::Input::PlaylistGo)): it starts, or is the one already.
+    /// Of its audition where that is what shows.
+    pub fn takes_child(&self, ws: &Workspace, group: CueId, child: CueId) -> bool {
+        match self.awake().filter(|_| self.shows_audition(group)) {
+            Some(auditions) => auditions.child_to_play(ws, group, child).is_ok(),
+            None => self.child_to_play(ws, group, child).is_ok(),
+        }
+    }
+
     /// Every Playlist group that is on a child, with it ([`Self::current_in_playlist`]).
     pub fn playlist_currents(&self) -> impl Iterator<Item = (CueId, CueId)> + '_ {
         let auditions = (self.awake().into_iter())

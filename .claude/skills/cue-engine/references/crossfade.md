@@ -26,7 +26,9 @@
 
 - Asked for by a second trigger, or by itself as `Input::PlaylistSkip` (OSC `playlist/next`, `previous`): that one is ignored on a playlist that is broken or panicking (`skip_asked`), and goes to the audition of one that only auditions. A stop sent after it calls it off (`may_start`).
 - A child told by itself (`Input::PlaylistGo`, OSC `playlist/currentCue`; `playlist_go`): the same crossfade from the current child, but with no crossfade that child plays on. A paused playlist stops it and resumes on the new one.
-- `playlist_go` on a stopped or loaded playlist starts it without its pre-wait, `GroupRun::begin` naming the child. It leaves a child that would not play or still plays from before, and a playlist in its pre-wait.
+- `playlist_go` on a stopped or loaded playlist starts it without its pre-wait, `GroupRun::begin` naming the child.
+  - `child_to_play` asks all that could keep the child from starting before anything is done, and `Step::Told` never goes past it to the next child. The binary asks the same (`takes_child`) and answers an error.
+- A paused playlist moved by hand owes nothing on its resume any more: `resume_moved` clears `advance` and `pending` (its child stopped meanwhile) first.
 - `current_in_playlist`: the child the pass waits on (before a start, the loaded one), kept by `sync_playlist_marks`.
 - Next and previous: the current child goes down over `X`, or what it has left if less, from where it is; one still rising is held there first (Rise to Here on the same sample). One that falls already goes on falling. What cannot fall (a wait, a group, a pre-wait) stops at once.
 - Previous on the first child, no loop: it falls, nothing arrives and the playlist ends stopped (`GroupRun::cut_short`), so nothing follows it. Next past the last: it falls and the playlist completes.

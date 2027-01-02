@@ -811,6 +811,164 @@ fn a_playlist_goes_to_the_child_it_is_told() {
     assert_eq!(rig.state(11), CueState::Idle);
 }
 
+/// A child that already plays by itself, whatever its second trigger, leaves a playlist that does not
+/// run as it was, loaded or not: it is not cut, and no other child starts in its place.
+#[test]
+fn a_playlist_told_a_child_that_plays_alone_leaves_both() {
+    for option in [
+        ST::Nothing,
+        ST::Panic,
+        ST::Stop,
+        ST::HardStop,
+        ST::HardStopAndRestart,
+    ] {
+        for loaded in [false, true] {
+            let children = vec![with(sound(11), option), sound(12)];
+            let mut rig = Rig::panicking(vec![grp(1, playlist(false), children)]);
+            if loaded {
+                let (cue, time) = (id(1), 0.0);
+                rig.at(0, Input::Load { cue, time });
+            }
+            rig.start(100, 11);
+            let was = [1, 11, 12].map(|n| rig.state(n));
+            let told = Input::PlaylistGo {
+                cue: id(1),
+                child: id(11),
+            };
+            assert!(!rig.engine.takes_child(&rig.ws, id(1), id(11)));
+            assert_eq!(
+                rig.at(200, told),
+                vec![Action::Warning(EngineWarning::TriggerIgnored {
+                    cue: id(11),
+                    state: CueState::Running
+                })],
+                "{option:?}"
+            );
+            assert_eq!([1, 11, 12].map(|n| rig.state(n)), was, "{option:?}");
+        }
+    }
+}
+
+/// A paused playlist whose cue was stopped meanwhile resumes on the one asked for, told or stepped to.
+#[test]
+fn a_paused_playlist_whose_cue_was_stopped_goes_where_it_is_told() {
+    let cue = id(1);
+    let moves = [
+        (Input::PlaylistGo { cue, child: id(13) }, 13),
+        (Input::PlaylistSkip { cue, back: false }, 13),
+        (Input::PlaylistSkip { cue, back: true }, 11),
+    ];
+    for (to, child) in moves {
+        let children = vec![sound(11), sound(12), sound(13)];
+        let mut rig = Rig::panicking(vec![grp(1, playlist(false), children)]);
+        rig.at(0, Input::PlaylistGo { cue, child: id(12) });
+        rig.pause(100, 1);
+        rig.stop(200, 12);
+        assert_eq!(rig.state(1), CueState::Paused);
+        assert_eq!(playing(&rig.at(300, to.clone())), vec![id(child)], "{to:?}");
+        assert_eq!(rig.state(1), CueState::Running, "{to:?}");
+    }
+}
+
+/// Every state of a playlist by every state of the child it is told: that child plays, or nothing new
+/// does and all is as it was with the remote told; and a stop of the playlist then leaves nothing playing.
+#[test]
+fn a_playlist_told_a_child_starts_that_one_or_none() {
+    const GROUP: [&str; 8] = [
+        "idle", "loaded", "waits", "plays", "paused", "blends", "stops", "panics",
+    ];
+    const CHILD: [&str; 9] = [
+        "idle", "loaded", "alone", "listed", "falls", "disarmed", "broken", "failed", "lost",
+    ];
+    let options = [ST::Nothing, ST::Stop, ST::Panic, ST::HardStopAndRestart];
+    let cue = id(1);
+    for (g, c) in GROUP
+        .iter()
+        .flat_map(|g| CHILD.iter().map(move |c| (*g, *c)))
+    {
+        for (option, blend) in options.iter().flat_map(|o| [(*o, false), (*o, true)]) {
+            let case = format!("group {g}, child {c}, {option:?}, crossfade {blend}");
+            // 11 is the one a start begins with, 12 the next.
+            let n = if matches!(c, "listed" | "falls") {
+                11
+            } else {
+                12
+            };
+            let children = [11, 12, 13].map(|n| with(sound(n), option)).to_vec();
+            let mut group = grp(1, playlist(false), children);
+            group.pre_wait = if g == "waits" { 5.0 } else { 0.0 };
+            if let CueKind::Group {
+                crossfade,
+                children,
+                ..
+            } = &mut group.kind
+            {
+                (crossfade.on, crossfade.duration) = (blend || g == "blends", 2.0);
+                children[1].armed = c != "disarmed";
+                if let (CueKind::Audio { media, .. }, "broken") = (&mut children[1].kind, c) {
+                    *media = None;
+                }
+            }
+            let mut rig = Rig::panicking(vec![group, sound(20)]);
+            if matches!(c, "alone" | "failed" | "lost") {
+                rig.start(10, 12);
+            }
+            match c {
+                "failed" => drop(rig.failed(20, 12)),
+                "lost" => drop(rig.at(20, Input::DeviceLost)),
+                "loaded" => {
+                    let (cue, time) = (id(12), 0.0);
+                    rig.at(20, Input::Load { cue, time });
+                }
+                _ => {}
+            }
+            match g {
+                "idle" => {}
+                "loaded" => drop(rig.at(100, Input::Load { cue, time: 0.0 })),
+                _ => drop(rig.start(100, 1)),
+            }
+            if c == "falls" || g == "blends" {
+                rig.at(200, Input::PlaylistSkip { cue, back: false });
+            }
+            match g {
+                "paused" => drop(rig.pause(300, 1)),
+                "stops" => {
+                    let fade_out = Some(FadeSpec {
+                        duration: 1.0,
+                        ..no_fade()
+                    });
+                    rig.at(300, Input::Stop { cue, fade_out });
+                }
+                "panics" => drop(rig.at(300, Input::PanicCue { cue })),
+                _ => {}
+            }
+            let all = [1, 11, 12, 13];
+            let was = all.map(|n| rig.state(n));
+            let takes = rig.engine.takes_child(&rig.ws, cue, id(n));
+            let busy = matches!(g, "waits" | "stops" | "panics");
+            assert!(takes != busy || c != "idle", "{case}");
+            let on = g != "loaded" && rig.engine.current_in_playlist(cue) == Some(id(n));
+            let out = rig.at(400, Input::PlaylistGo { cue, child: id(n) });
+            let new = playing(&out);
+            if takes && !on {
+                assert_eq!(new, vec![id(n)], "{case}");
+                assert_eq!(rig.engine.current_in_playlist(cue), Some(id(n)), "{case}");
+                assert_eq!(rig.state(1), CueState::Running, "{case}");
+            } else {
+                assert_eq!(new, vec![], "{case}");
+                assert_eq!(all.map(|n| rig.state(n)), was, "{case}");
+                assert_eq!(warnings(&out).len(), usize::from(!takes), "{case}");
+            }
+            rig.at(500, Input::HardStop { cue });
+            for at in [500, 1500, 9000] {
+                assert_eq!(playing(&rig.tick(at)), vec![], "{case}");
+            }
+            let active = all.map(|n| rig.state(n).is_active() && !rig.engine.is_lost(id(n)));
+            assert_eq!(active, [false; 4], "{case}");
+        }
+    }
+}
+
 /// Shuffled, a pass begun by setting the cue opens with it and plays the others once each; a
 /// running pass goes on in its order from it. One that only auditions is told there.
 #[test]

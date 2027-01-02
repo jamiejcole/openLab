@@ -647,7 +647,8 @@ impl CueEngine {
         cx: &Ctx,
     ) -> Option<SampleTime> {
         let run = self.slots.run(&next.id);
-        let run = run.filter(|run| run.has_left() && step != Step::ByHand)?;
+        let run =
+            run.filter(|run| run.has_left() && !matches!(step, Step::ByHand | Step::Told(_)))?;
         let until = match run.stop_end.filter(|_| run.paused_at.is_none()) {
             Some(end) => end,
             None => self.action_over(next, 0, cx)?,

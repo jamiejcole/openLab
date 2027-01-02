@@ -2475,6 +2475,42 @@ fn osc_sets_the_cue_of_a_playing_and_a_stopped_playlist() {
     assert_eq!(state(&s, 11), CueState::Idle);
 }
 
+/// A child that would not start is answered with an error, and nothing changes: one that plays by
+/// itself, whatever its second trigger, or is disarmed, on a playlist that does not run, and one that
+/// still plays from before on one that does.
+#[test]
+fn osc_is_told_that_a_playlist_leaves_a_cue_that_would_not_start() {
+    use rosc::OscType::Int;
+    let set = "/cue/1/playlist/currentCue";
+    let (mut s, _server) = remote(|p| {
+        crossfade_mut(p).on = false;
+        if let CueKind::Group { children, .. } = &mut p.kind {
+            children[0].second_trigger = SecondTrigger::Stop;
+            children[2].armed = false;
+        }
+    });
+    let states = |s: &OfflineShow| [1, 10, 11, 12].map(|c| state(s, c));
+    say(&mut s, "/cue/10/start", &[]).unwrap();
+    s.run(SEC);
+    let was = states(&s);
+    assert_eq!(was[1], CueState::Running);
+    for child in [10, 12] {
+        assert_eq!(say(&mut s, set, &[Int(child)]), Err(()), "{child}");
+        s.run(SEC);
+        assert_eq!(states(&s), was, "{child}");
+    }
+    say(&mut s, "/cue/10/stop", &[]).unwrap();
+    for child in [10, 11] {
+        say(&mut s, set, &[Int(child)]).unwrap();
+        s.run(SEC);
+    }
+    let was = states(&s);
+    assert_eq!(was[1..3], [CueState::Running; 2]);
+    assert_eq!(say(&mut s, set, &[Int(10)]), Err(()), "left behind");
+    say(&mut s, set, &[Int(11)]).expect("on it already");
+    assert_eq!(states(&s), was);
+}
+
 #[test]
 fn osc_refuses_the_playlist_addresses_it_cannot_take() {
     use rosc::OscType::{Float, Int, String};
