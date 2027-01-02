@@ -587,6 +587,48 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(status(Self.still), loc("cue.state.running"))
     }
 
+    /// A paused Video cue moved by its Active Cues row shows the frame of the point it was moved to, and stays
+    /// paused (the test movie's frames carry their numbers, 25 a second).
+    func testFlow3APausedVideoCueShowsTheFrameOfTheNewPoint() async throws {
+        try await openVideoShow()
+        guard case .success = await store.setStageDisplay(Self.stage, display: "V1") else {
+            return XCTFail("display")
+        }
+        click(Self.movie)
+        try await go()
+        try await play(0.5)
+        _ = await store.transport(.pause(cue: Self.movie))
+        try await play(0)
+        func frame() async -> Int {
+            guard case .success(let ok) = await engine.request(.displayProbe(display: "V1", points: [[0.5, 0.5]])),
+                case .stageProbe(let number, _)? = ok.data
+            else { return -1 }
+            return number.map(Int.init) ?? -1
+        }
+        wc.setVisible(.sidebar, true)
+        wc.sidebar.showTab(1)
+        await soon("the paused movie has a row") {
+            self.wc.sidebar.scrubSpan(Self.movie) != nil && self.store.cueStates[Self.movie]?.state == .paused
+        }
+        wc.window?.layoutIfNeeded()
+        let row = try XCTUnwrap(wc.sidebar.activeCues.firstIndex(of: Self.movie))
+        let cell = try XCTUnwrap(
+            wc.sidebar.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell)
+        cell.layoutSubtreeIfNeeded()
+        cell.mouseDown(with: try cell.mouse(.leftMouseDown, at: 0.75))
+        cell.mouseUp(with: try cell.mouse(.leftMouseUp, at: 0.75))
+        // 4 s long: 3 s in is frame 75.
+        var shown = -1
+        let there = await eventually {
+            try? await self.play(0.05)
+            shown = await frame()
+            return abs(shown - 75) <= 1 && abs((self.store.progress[Self.movie]?.elapsed ?? 0) - 3) < 0.1
+        }
+        XCTAssertTrue(there, "the display shows frame \(shown)")
+        XCTAssertEqual(store.cueStates[Self.movie]?.state, .paused)
+        XCTAssertEqual(store.progress[Self.movie]?.elapsed ?? -1, 3, accuracy: 0.1)
+    }
+
     /// #642 flow: a stage's Remove on the Video page while a cue plays on it is refused: the page
     /// shows the engine's reason (the stage and the cue), the row stays, and the display still
     /// shows the picture.

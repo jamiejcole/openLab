@@ -130,6 +130,7 @@ enum AX {
     static let activeCuePause = "active-cue-pause"
     static let activeCuePanic = "active-cue-panic"
     static let activeCueTimes = "active-cue-times"
+    static let activeCueScrub = "active-cue-scrub"
     static let newListButton = "new-list-button"
     static let newCartButton = "new-cart-button"
     static let transportReset = "transport-reset"

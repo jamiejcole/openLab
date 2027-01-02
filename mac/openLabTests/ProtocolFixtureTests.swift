@@ -96,15 +96,16 @@ final class ProtocolFixtureTests: XCTestCase {
 
     /// A `scrub` transport (a row's line let go) decodes to its cue, its time and what that counts.
     func testScrubTransportDecodesItsCueTimeAndWhatItCounts() throws {
-        let fixtures: [(String, ScrubOf)] = [
-            ("transport_scrub", .action), ("transport_scrub_pass", .pass),
-            ("transport_scrub_post_wait", .postWait),
+        let first: ModelID = "00000000-0000-0000-0000-000000000001"
+        let fixtures: [(String, ModelID, ScrubOf)] = [
+            ("transport_scrub", "00000000-0000-0000-0000-00000000000a", .action),
+            ("transport_scrub_pass", first, .pass), ("transport_scrub_post_wait", first, .postWait),
         ]
-        for (name, counts) in fixtures {
+        for (name, sent, counts) in fixtures {
             let m = try JSONDecoder().decode(
                 ClientMessage.self, from: Data(try Fixtures.text("client", name).utf8))
             guard case .transport(_, .scrub(let cue, _, let of)) = m else { return XCTFail(name) }
-            XCTAssertEqual(cue, "00000000-0000-0000-0000-000000000001")
+            XCTAssertEqual(cue, sent)
             XCTAssertEqual(of, counts)
         }
     }

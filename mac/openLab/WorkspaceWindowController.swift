@@ -1211,6 +1211,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         stopSavingLayout()
         inspector.endGestures()
+        sidebar.endScrub()
         // A sheet still up holds the window: it would never go. A sheet ends
         // as its Cancel would (the app closes a workspace with one up, at Close or when the engine
         // closes the doc).

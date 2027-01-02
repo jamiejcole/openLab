@@ -1341,3 +1341,666 @@ final class SidebarTests: XCTestCase {
         XCTAssertNotNil(r.wc.existingStatusWindow, "the status window opened")
     }
 }
+
+// MARK: - Scrubbing a running cue by its Active Cues row
+
+/// The flows of moving a running cue by its row, on the real engine: the pointer, the press, the drag and
+/// the release are mouse events given to the window, and what is read is the row as drawn and what the
+/// engine then reports.
+@MainActor
+final class ScrubFlowTests: XCTestCase {
+    private var app: AppController!
+    private var engine: TestEngine!
+    private var doc: ModelID = "none"
+    /// What the sidebar told the show, and the engine's answer to the last of it.
+    private var told: [TransportAction] = []
+    private var answer: Task<Result<OkBody, EngineError>?, Never>?
+    private var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
+    private var store: WorkspaceStore { wc.store }
+    private var side: SidebarViewController { wc.sidebar }
+
+    private nonisolated static func id(_ n: Int) -> ModelID {
+        ModelID("00000000-0000-0000-0000-" + String(format: "%012d", 500 + n))
+    }
+    private static let list: ModelID = "00000000-0000-0000-0000-000000000001"
+
+    override func setUp() async throws {
+        engine = try await TestEngine.start()
+        let url = engine.infoURL
+        let session = EngineSession(
+            transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: url) })
+        app = AppController(session: session, scheduler: ManualScheduler())
+        app.alerts = ScriptedAlerts()
+        app.keyWindow = { [unowned self] in app.windows[doc]?.window }
+        app.isTextEditing = { false }
+        app.beep = {}
+        session.start()
+        await assertEventually { session.appClient.state == .connected }
+        told = []
+    }
+
+    override func tearDown() async throws {
+        app?.closeAllWindows()
+        app = nil
+        engine?.stopInBackground()
+    }
+
+    // MARK: The show
+
+    private static func audio(_ media: String = "media/long.wav", _ more: [String: JSONValue] = [:]) -> JSONValue {
+        var kind = TestSnapshots.audioKind(media)
+        for (key, value) in more { kind.set(key, value) }
+        return kind
+    }
+
+    private static func cue(
+        _ n: Int, _ name: String, _ kind: JSONValue, preWait: Double = 0, postWait: Double = 0,
+        continueMode: String = "do_not_continue"
+    ) -> JSONValue {
+        var cue = TestSnapshots.cueJSON(
+            id: id(n).raw, number: "\(n)", name: name, kind: kind, preWait: preWait, postWait: postWait,
+            continueMode: continueMode)
+        cue.set("triggers", .object(["hotkey": .null, "osc": .null]))
+        cue.set("second_trigger", .string("nothing"))
+        cue.set("second_trigger_on_release", .bool(false))
+        return cue
+    }
+
+    /// The Demo show emptied of its cues, with a 60 s and a 10 s sound, and `cues` in it; its window is up with
+    /// the Active Cues tab shown.
+    private func open(_ cues: [JSONValue]) async throws {
+        let source = try XCTUnwrap(TestEngine.testShows?.appendingPathComponent("Demo"))
+        let folder = engine.folder.appendingPathComponent("Scrub-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: source, to: folder)
+        let file = folder.appendingPathComponent("Demo.openlab")
+        var show = try XCTUnwrap(JSONValue.parse(String(contentsOf: file, encoding: .utf8)))
+        var workspace = try XCTUnwrap(show["workspace"])
+        var lists = try XCTUnwrap(workspace["cue_lists"]?.arrayValue)
+        lists[0].set("cues", .array([]))
+        workspace.set("cue_lists", .array(lists))
+        show.set("workspace", workspace)
+        try Data(show.text().utf8).write(to: file)
+        try writeWAV(folder.appendingPathComponent("media/long.wav"), seconds: 60)
+        try writeWAV(folder.appendingPathComponent("media/short.wav"), seconds: 10)
+        let before = Set(app.windows.keys)
+        await app.openWorkspace(url: file)
+        await assertEventually("the window came") { self.app.windows.keys.contains { !before.contains($0) } }
+        doc = try XCTUnwrap(app.windows.keys.first { !before.contains($0) })
+        await assertEventually("the window shows the workspace") {
+            self.store.model != nil && self.wc.cueList.listID != nil
+        }
+        for (index, cue) in cues.enumerated() {
+            let sent = await store.send(command: .addCue(cue, list: Self.list, parent: nil, index: index))
+            guard case .success = sent else { return XCTFail("add \(index): \(sent)") }
+        }
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(x: 0, y: 0, width: 1200, height: 800), display: false)
+        wc.setVisible(.sidebar, true)
+        side.showTab(1)
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+        // As the app wires it, and the engine's answer kept for the test to wait on.
+        let shown = store
+        wc.onCueAction = { [unowned self] action in
+            told.append(action)
+            answer = app.run(action, on: shown)
+        }
+        try await play(0)
+    }
+
+    private func play(_ seconds: Double) async throws {
+        try await engine.advance(seconds: seconds)
+        _ = await store.client.send { .request(id: $0, .listPatchMappings) }
+    }
+
+    private func soon(
+        _ message: String = "never became true", line: UInt = #line, _ condition: @MainActor () -> Bool
+    ) async {
+        let ok = await eventually {
+            try? await self.play(0)
+            return condition()
+        }
+        XCTAssertTrue(ok, message, line: line)
+    }
+
+    private func go(_ n: Int) async throws {
+        guard case .success = await store.transport(.start(cue: Self.id(n))) else { return XCTFail("start \(n)") }
+        try await play(0)
+    }
+
+    private func elapsed(_ n: Int) -> Double { store.progress[Self.id(n)]?.elapsed ?? -1 }
+
+    /// Starts `n` and lets `seconds` of it play.
+    private func run(_ n: Int, for seconds: Double) async throws {
+        try await go(n)
+        try await play(seconds)
+        await soon("cue \(n) is \(seconds) s in") {
+            self.elapsed(n) >= seconds - 0.2 && self.side.activeCues.contains(Self.id(n))
+        }
+    }
+
+    // MARK: The row and the pointer
+
+    private func cell(_ n: Int, line: UInt = #line) throws -> ActiveCueCell {
+        let row = try XCTUnwrap(side.activeCues.firstIndex(of: Self.id(n)), "a row for cue \(n)", line: line)
+        let cell = try XCTUnwrap(
+            side.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell, line: line)
+        wc.window?.layoutIfNeeded()
+        cell.layoutSubtreeIfNeeded()
+        return cell
+    }
+
+    /// The point `fraction` along `cell`'s row, in the window; past 0...1 is past the row's ends.
+    private func point(_ cell: ActiveCueCell, _ fraction: Double) -> NSPoint {
+        cell.convert(NSPoint(x: cell.bounds.width * fraction, y: cell.bounds.height / 2), to: nil)
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at: NSPoint) throws -> NSEvent {
+        let number = try XCTUnwrap(wc.window).windowNumber
+        return try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: type, location: at, modifierFlags: [], timestamp: 0, windowNumber: number, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// The view the window's last press landed on: the drag and the release go to it, as AppKit gives them.
+    private var pressed: NSView?
+    private var pressedRow = NSRect.zero
+
+    /// A mouse event given to the view the window finds at `at`. The test host's window is not the key one, so
+    /// the window itself would take a press only to come forward.
+    private func send(_ type: NSEvent.EventType, _ at: NSPoint) throws {
+        let event = try mouse(type, at: at)
+        switch type {
+        case .leftMouseDown:
+            let content = try XCTUnwrap(wc.window?.contentView)
+            pressed = content.hitTest(content.superview?.convert(at, from: nil) ?? at)
+            pressed?.mouseDown(with: event)
+        case .leftMouseDragged: pressed?.mouseDragged(with: event)
+        default: pressed?.mouseUp(with: event)
+        }
+    }
+
+    private func move(over n: Int, at fraction: Double = 0.5) throws {
+        let row = try cell(n)
+        row.mouseMoved(with: try mouse(.mouseMoved, at: point(row, fraction)))
+    }
+
+    private func leave(_ n: Int) throws {
+        let row = try cell(n)
+        row.mouseExited(with: try mouse(.mouseMoved, at: NSPoint(x: -10, y: -10)))
+    }
+
+    /// Presses `n`'s row at `fraction` (not yet let go); where the press was.
+    @discardableResult
+    private func press(_ n: Int, at fraction: Double) throws -> ActiveCueCell {
+        let row = try cell(n)
+        pressedRow = row.convert(row.bounds, to: nil)
+        try send(.leftMouseDown, point(row, fraction))
+        return row
+    }
+
+    private func drag(_ row: ActiveCueCell, to fraction: Double) throws {
+        try send(.leftMouseDragged, pressedPoint(fraction))
+    }
+
+    /// Lets go at `fraction`, waits for the engine to take what was told, and lets its next report come.
+    private func release(_ row: ActiveCueCell, at fraction: Double) async throws {
+        try send(.leftMouseUp, pressedPoint(fraction))
+        if let result = await answer?.value {
+            guard case .success = result else { return XCTFail("the engine refused: \(result)") }
+        }
+        answer = nil
+        try await play(0.1)
+    }
+
+    /// `fraction` along the pressed row where it stood at the press: the pointer does not move with the row.
+    private func pressedPoint(_ fraction: Double) -> NSPoint {
+        NSPoint(x: pressedRow.minX + pressedRow.width * fraction, y: pressedRow.midY)
+    }
+
+    /// Takes hold of `n`'s row at `from`, drags to `to` and lets go.
+    private func scrub(_ n: Int, to: Double, from: Double = 0.5) async throws {
+        let row = try press(n, at: from)
+        try drag(row, to: to)
+        try await release(row, at: to)
+    }
+
+    /// Where the line of `n`'s row is drawn, as a part of the row; nil with no line.
+    private func lineAt(_ n: Int) throws -> Double? {
+        let row = try cell(n)
+        if row.line.isHidden { return nil }
+        XCTAssertEqual(row.line.frame.height, row.bounds.height, accuracy: 0.5, "as high as the row")
+        XCTAssertEqual(row.line.frame.width, 3, accuracy: 0.1)
+        XCTAssertGreaterThan(row.bounds.height, 40)
+        return Double(row.line.frame.midX / row.bounds.width)
+    }
+
+    private func times(_ n: Int) throws -> String { try cell(n).times.stringValue }
+
+    private func assertLeads(_ n: Int, _ word: String, line: UInt = #line) throws {
+        let read = try times(n)
+        XCTAssertTrue(read.hasPrefix(word), read, line: line)
+    }
+
+    private func counted(_ gone: Double, _ left: Double) -> String {
+        SidebarViewController.timesText(elapsed: gone, remaining: left)
+    }
+
+    private func scrubs() -> [(Double, ScrubOf)] {
+        told.compactMap { if case .scrub(_, let to, let of) = $0 { (to, of) } else { nil } }
+    }
+
+    // MARK: Flows
+
+    func testFlow1ALineStandsAtTheProgressWhileThePointerIsOverTheRow() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio())])
+        try await run(1, for: 15)
+        XCTAssertNil(try lineAt(1), "no line at rest")
+        try move(over: 1, at: 0.8)
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 0.25, accuracy: 0.01, "at the progress, not at the pointer")
+        let row = try cell(1)
+        XCTAssertEqual(
+            row.bar.frame.width * CGFloat(row.bar.doubleValue), row.line.frame.midX, accuracy: 2,
+            "at the end of the bar")
+        XCTAssertTrue(
+            row.trackingAreas.contains { $0.options.contains([.mouseMoved, .mouseEnteredAndExited]) },
+            "the row hears the pointer")
+        try await play(15)
+        await soon("the line follows the progress") { self.elapsed(1) >= 29.8 }
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 0.5, accuracy: 0.01)
+        try leave(1)
+        XCTAssertNil(try lineAt(1), "gone when the pointer leaves")
+        XCTAssertEqual(told, [])
+    }
+
+    func testFlow2APressDragAndReleaseMovesTheCueOnceOnLettingGo() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio())])
+        try await run(1, for: 10)
+        let row = try press(1, at: 0.5)
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 0.5, accuracy: 0.01, "takes hold at the press")
+        XCTAssertEqual(try times(1), counted(30, 30))
+        XCTAssertEqual(row.bar.doubleValue, 0.5, accuracy: 0.001)
+        try drag(row, to: 0.75)
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 0.75, accuracy: 0.01, "one to one")
+        XCTAssertEqual(try times(1), counted(45, 15))
+        try await play(5)
+        await soon("the sound plays on unmoved") { self.elapsed(1) >= 14.8 }
+        XCTAssertLessThan(elapsed(1), 16)
+        XCTAssertEqual(try times(1), counted(45, 15), "the row still reads the hold")
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 0.75, accuracy: 0.01)
+        XCTAssertEqual(told, [], "nothing is told during the drag")
+        try await release(row, at: 0.75)
+        await soon("the sound goes on from there") { abs(self.elapsed(1) - 45) < 0.3 }
+        XCTAssertEqual(scrubs().map(\.1), [.action])
+        XCTAssertEqual(try XCTUnwrap(scrubs().first).0, 45, accuracy: 0.3)
+        XCTAssertEqual(store.cueStates[Self.id(1)]?.state, .running)
+        // A click with no drag moves the cue to that point.
+        let again = try press(1, at: 0.25)
+        try await release(again, at: 0.25)
+        await soon { abs(self.elapsed(1) - 15) < 0.3 }
+        XCTAssertEqual(scrubs().count, 2)
+        // A press anywhere off the buttons is the row's, the words included.
+        let words = again.convert(NSPoint(x: again.title.bounds.midX, y: again.title.bounds.midY), from: again.title)
+        XCTAssertTrue(wc.window?.contentView?.hitTest(again.convert(words, to: nil)) === again)
+    }
+
+    func testFlow3APausedCueStaysPausedAtTheNewPointAndResumesThere() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio())])
+        try await run(1, for: 10)
+        _ = await store.transport(.pause(cue: Self.id(1)))
+        await soon { self.store.cueStates[Self.id(1)]?.state == .paused }
+        try await scrub(1, to: 0.75)
+        await soon("moved") { abs(self.elapsed(1) - 45) < 0.3 }
+        try await play(3)
+        XCTAssertEqual(store.cueStates[Self.id(1)]?.state, .paused)
+        XCTAssertEqual(elapsed(1), 45, accuracy: 0.3, "it stays there")
+        try assertLeads(1, loc("cue.state.paused"))
+        _ = await store.transport(.resume(cue: Self.id(1)))
+        try await play(2)
+        await soon("resumes from there") { abs(self.elapsed(1) - 47) < 0.4 }
+    }
+
+    func testFlow4EndsFollowsAndContinuesComeByThemselves() async throws {
+        try await open([
+            Self.cue(1, "Lead", Self.audio(), continueMode: "auto_follow"),
+            Self.cue(2, "Follower", Self.audio()),
+            Self.cue(3, "Continuer", Self.audio(), continueMode: "auto_continue"),
+            Self.cue(4, "Continued", Self.audio()),
+        ])
+        try await run(1, for: 2)
+        let row = try press(1, at: 0.5)
+        try drag(row, to: 1.5)
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 1, accuracy: 0.01, "no further than the end")
+        XCTAssertEqual(try times(1), counted(60, 0))
+        try await play(2)
+        XCTAssertEqual(store.cueStates[Self.id(1)]?.state, .running, "nothing ends while held")
+        XCTAssertNotEqual(store.cueStates[Self.id(2)]?.state, .running)
+        try await release(row, at: 1.5)
+        try await play(0.2)
+        await soon("it ends and the follow comes") {
+            !self.side.activeCues.contains(Self.id(1)) && self.store.cueStates[Self.id(2)]?.state == .running
+        }
+        _ = await store.transport(.hardStopAll)
+        await soon { self.side.activeCues.isEmpty }
+        // Paused: the end and the follow come on resume.
+        try await run(1, for: 2)
+        _ = await store.transport(.pause(cue: Self.id(1)))
+        await soon { self.store.cueStates[Self.id(1)]?.state == .paused }
+        try await scrub(1, to: 2)
+        try await play(2)
+        XCTAssertEqual(store.cueStates[Self.id(1)]?.state, .paused)
+        XCTAssertNotEqual(store.cueStates[Self.id(2)]?.state, .running)
+        _ = await store.transport(.resume(cue: Self.id(1)))
+        try await play(0.2)
+        await soon("the follow comes on resume") { self.store.cueStates[Self.id(2)]?.state == .running }
+        // Before the start is the start.
+        _ = await store.transport(.hardStopAll)
+        try await run(1, for: 5)
+        try await scrub(1, to: -0.5)
+        XCTAssertEqual(try XCTUnwrap(scrubs().last).0, 0)
+        await soon { self.elapsed(1) < 0.5 }
+        // An auto-continue that fired is left as it is.
+        _ = await store.transport(.hardStopAll)
+        try await run(3, for: 5)
+        await soon { self.store.cueStates[Self.id(4)]?.state == .running }
+        try await scrub(3, to: 0)
+        await soon { self.elapsed(3) < 0.5 }
+        XCTAssertEqual(store.cueStates[Self.id(4)]?.state, .running)
+        XCTAssertGreaterThan(elapsed(4), 4, "the continued cue plays on")
+    }
+
+    func testFlow5ALoopsRowIsThePassSlicesTheWholeAndARateItsHalf() async throws {
+        let slices: JSONValue = .array([.object(["time": .double(5), "play_count": .int(3)])])
+        try await open([
+            Self.cue(1, "Loop", Self.audio("media/short.wav", ["last_slice_play_count": .int(0)])),
+            Self.cue(2, "Slices", Self.audio("media/short.wav", ["slices": slices])),
+            Self.cue(3, "Fast", Self.audio("media/long.wav", ["rate": .double(2)])),
+        ])
+        try await go(1)
+        try await play(23)
+        await soon { self.elapsed(1) >= 22.8 && self.store.mediaDurations[Self.id(1)]?.file != nil }
+        let row = try press(1, at: 0.8)
+        XCTAssertEqual(try times(1), counted(28, 2), "two passes gone, 8 s into the third")
+        try await release(row, at: 0.8)
+        XCTAssertEqual(scrubs().map(\.1), [.pass])
+        XCTAssertEqual(try XCTUnwrap(scrubs().first).0, 8, accuracy: 0.05)
+        try await play(0.5)
+        await soon("moved inside the pass") { self.elapsed(1) > 20 && abs(self.elapsed(1).truncatingRemainder(dividingBy: 10) - 8.5) < 0.4 }
+        try await play(4)
+        await soon("the loop goes on") { self.elapsed(1) > 30 }
+        XCTAssertEqual(store.cueStates[Self.id(1)]?.state, .running)
+        _ = await store.transport(.hardStopAll)
+        await soon { self.side.activeCues.isEmpty }
+        // Slices played three times: 5 + 3 * 5 = 20 s.
+        try await run(2, for: 2)
+        try await scrub(2, to: 0.5)
+        XCTAssertEqual(try XCTUnwrap(scrubs().last).1, .action)
+        XCTAssertEqual(try XCTUnwrap(scrubs().last).0, 10, accuracy: 0.05)
+        await soon { abs(self.elapsed(2) - 10) < 0.3 }
+        _ = await store.transport(.hardStopAll)
+        await soon { self.side.activeCues.isEmpty }
+        // At twice the rate the 60 s file takes 30 s.
+        try await run(3, for: 2)
+        try await scrub(3, to: 0.5)
+        XCTAssertEqual(try XCTUnwrap(scrubs().last).0, 15, accuracy: 0.05)
+        await soon { abs(self.elapsed(3) - 15) < 0.3 }
+    }
+
+    func testFlow6WaitsFadesAndPostWaitsMoveToo() async throws {
+        let wait: JSONValue = .object(["type": .string("wait"), "duration": .double(20)])
+        let fade: JSONValue = .object([
+            "type": .string("fade"), "target": .string(Self.id(3).raw), "duration": .double(20),
+            "curve": FadeCurveSpec().json,
+            "levels": .object(["master_db": .double(-40), "output_db": .array([]), "crosspoints": .array([])]),
+            "stop_target_when_done": .bool(false), "mode": .string("absolute"),
+        ])
+        try await open([
+            Self.cue(1, "Hold", wait, continueMode: "auto_follow"),
+            Self.cue(2, "Down", fade),
+            Self.cue(3, "Bed", Self.audio()),
+            Self.cue(4, "Tail", Self.audio("media/short.wav"), postWait: 30, continueMode: "auto_continue"),
+            Self.cue(5, "Next", Self.audio()),
+        ])
+        try await run(1, for: 2)
+        try await scrub(1, to: 0.9)
+        await soon { abs(self.elapsed(1) - 18) < 0.3 }
+        try await play(2.5)
+        await soon("the follow comes at the moved end") { self.store.cueStates[Self.id(2)]?.state.isActive == true }
+        _ = await store.transport(.hardStopAll)
+        await soon { self.side.activeCues.isEmpty }
+        try await go(3)
+        try await run(2, for: 2)
+        try await scrub(2, to: 0.75)
+        await soon { abs(self.elapsed(2) - 15) < 0.3 }
+        try await play(5.5)
+        await soon("the Fade arrives on time") { !self.side.activeCues.contains(Self.id(2)) }
+        _ = await store.transport(.hardStopAll)
+        await soon { self.side.activeCues.isEmpty }
+        // A cue whose sound is over counts its post-wait, and moves in that.
+        try await go(4)
+        try await play(12)
+        await soon { self.store.cueStates[Self.id(4)]?.state == .postWaiting }
+        try move(over: 4)
+        XCTAssertEqual(try XCTUnwrap(lineAt(4)), 12.0 / 30, accuracy: 0.03)
+        try await scrub(4, to: 0.9)
+        XCTAssertEqual(try XCTUnwrap(scrubs().last).1, .postWait)
+        XCTAssertEqual(try XCTUnwrap(scrubs().last).0, 27, accuracy: 0.1)
+        try await play(3.5)
+        await soon("the continue comes at the moved end") {
+            self.store.cueStates[Self.id(5)]?.state == .running
+        }
+    }
+
+    func testFlow7ATimelineAndAPlaylistRowMoveTheirChildren() async throws {
+        let playlist: JSONValue = .object([
+            "type": .string("group"),
+            "mode": .object(["type": .string("playlist"), "loop": .bool(false), "shuffle": .bool(false)]),
+            "children": .array([
+                Self.cue(6, "One", Self.audio("media/short.wav")), Self.cue(7, "Two", Self.audio("media/short.wav")),
+            ]),
+        ])
+        try await open([
+            Self.cue(
+                1, "Scene",
+                TestSnapshots.groupKind([
+                    Self.cue(2, "Early", Self.audio("media/short.wav")), Self.cue(3, "Long", Self.audio()),
+                    Self.cue(4, "Late", Self.audio("media/short.wav"), preWait: 40),
+                ])),
+            Self.cue(5, "Music", playlist),
+        ])
+        try await go(1)
+        try await play(2)
+        await soon {
+            self.store.progress[Self.id(1)]?.remaining != nil && self.side.activeCues.contains(Self.id(3))
+        }
+        // 60 s in all: to 30 s.
+        try await scrub(1, to: 0.5)
+        await soon("the children are where they would be") {
+            abs(self.elapsed(3) - 30) < 0.4 && !self.side.activeCues.contains(Self.id(2))
+        }
+        XCTAssertNotEqual(store.cueStates[Self.id(4)]?.state, .running, "not started yet")
+        try await scrub(1, to: 45.0 / 60)
+        await soon("started") { abs(self.elapsed(4) - 5) < 0.4 }
+        XCTAssertEqual(elapsed(3), 45, accuracy: 0.4)
+        _ = await store.transport(.hardStopAll)
+        await soon { self.side.activeCues.isEmpty }
+        try await go(5)
+        try await play(2)
+        await soon { self.store.progress[Self.id(5)]?.remaining != nil && self.elapsed(6) > 1.5 }
+        try await scrub(5, to: 0.75)
+        await soon("the second child plays at its 5 s") {
+            abs(self.elapsed(7) - 5) < 0.4 && !self.side.activeCues.contains(Self.id(6))
+        }
+    }
+
+    func testFlow8ACueThatEndsWhileHeldEndsTheDragAndNoOtherRowIsTaken() async throws {
+        try await open([
+            Self.cue(1, "Short", Self.audio("media/short.wav"), continueMode: "auto_follow"),
+            Self.cue(2, "Other", Self.audio()), Self.cue(3, "Third", Self.audio()),
+        ])
+        try await go(1)
+        try await go(3)
+        try await play(2)
+        await soon { self.side.activeCues == [Self.id(1), Self.id(3)] && self.elapsed(1) > 1.5 }
+        let row = try press(1, at: 0.5)
+        try drag(row, to: 0.2)
+        try await play(9)
+        await soon("it ends and follows as always") {
+            !self.side.activeCues.contains(Self.id(1)) && self.store.cueStates[Self.id(2)]?.state == .running
+        }
+        XCTAssertNil(side.scrubHold, "the drag is over")
+        for n in [2, 3] {
+            XCTAssertTrue(try cell(n).line.isHidden, "no other row is taken hold of")
+        }
+        let before = elapsed(3)
+        try drag(row, to: 0.9)
+        try await release(row, at: 0.9)
+        try await play(1)
+        await soon { self.elapsed(3) > before + 0.5 }
+        XCTAssertEqual(told, [], "letting go changes nothing")
+        XCTAssertLessThan(elapsed(3), before + 2)
+        XCTAssertTrue(try cell(3).line.isHidden)
+    }
+
+    /// The row that is held keeps its hold while the rows are redrawn and reused under the pointer, and
+    /// what is told on release is the cue that was pressed.
+    func testAHeldRowThatMovesAndIsRebuiltStillTellsItsOwnCue() async throws {
+        try await open([Self.cue(1, "First", Self.audio()), Self.cue(2, "Second", Self.audio())])
+        try await run(1, for: 2)
+        try await run(2, for: 2)
+        XCTAssertEqual(side.activeCues, [Self.id(1), Self.id(2)])
+        let row = try press(1, at: 0.5)
+        _ = await store.send(command: .setSwitch(.activeCuesNewestTop, true))
+        await soon("the rows turned over") { self.side.activeCues.first == Self.id(2) }
+        try drag(row, to: 0.25)
+        XCTAssertEqual(try XCTUnwrap(lineAt(1)), 0.25, accuracy: 0.01, "its own row, where it stands now")
+        XCTAssertTrue(try cell(2).line.isHidden)
+        try await release(row, at: 0.25)
+        XCTAssertEqual(told, [.scrub(cue: Self.id(1), to: 15, of: .action)])
+        await soon { abs(self.elapsed(1) - 15) < 0.3 }
+        XCTAssertLessThan(elapsed(2), 10)
+    }
+
+    func testFlow9RowsWithNoLengthShowNoLineAndTheButtonsAndEscWorkAsBefore() async throws {
+        let still: JSONValue = .object([
+            "type": .string("group"), "mode": .object(["type": .string("start_first_and_enter")]),
+            "children": .array([Self.cue(6, "Child", Self.audio())]),
+        ])
+        try await open([
+            Self.cue(1, "Waiting", Self.audio(), preWait: 30), Self.cue(2, "Rain", Self.audio()),
+            Self.cue(3, "First only", still),
+        ])
+        try await go(1)
+        await soon { self.side.activeCues.contains(Self.id(1)) }
+        try move(over: 1)
+        XCTAssertNil(try lineAt(1), "no line in a pre-wait")
+        let waiting = try press(1, at: 0.5)
+        try await release(waiting, at: 0.5)
+        try await play(1)
+        XCTAssertEqual(store.cueStates[Self.id(1)]?.state, .preWaiting, "the press did nothing")
+        try await go(3)
+        await soon { self.side.activeCues.contains(Self.id(3)) }
+        try move(over: 3)
+        XCTAssertNil(try lineAt(3), "a group that has no time to move to")
+        try await run(2, for: 2)
+        try move(over: 2)
+        XCTAssertNotNil(try lineAt(2))
+        // The buttons are the row's, not the line's.
+        let rain = try cell(2)
+        rain.pauseButton.performClick(nil)
+        await soon { self.store.cueStates[Self.id(2)]?.state == .paused }
+        try cell(2).pauseButton.performClick(nil)
+        await soon { self.store.cueStates[Self.id(2)]?.state == .running }
+        let mid = rain.pauseButton.convert(
+            NSPoint(x: rain.pauseButton.bounds.midX, y: rain.pauseButton.bounds.midY), to: nil)
+        XCTAssertTrue(wc.window?.contentView?.hitTest(mid) === rain.pauseButton)
+        XCTAssertEqual(scrubs().count, 0)
+        // Esc during a drag panics and ends the drag.
+        let held = try press(2, at: 0.6)
+        let esc = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        _ = app.handleKeyDown(esc)
+        XCTAssertNil(side.scrubHold)
+        await soon { self.store.cueStates[Self.id(2)]?.state != .running }
+        try await release(held, at: 0.9)
+        try await play(1)
+        await soon("the panic ends the cue") { !self.side.activeCues.contains(Self.id(2)) }
+        XCTAssertEqual(scrubs().count, 0)
+        try await run(2, for: 2)
+        try cell(2).panicButton.performClick(nil)
+        await soon { self.store.cueStates[Self.id(2)]?.state != .running }
+    }
+
+    func testFlow10APreviewedAndAnAuditionedCueSayTheyAreAndMoveAlone() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio()), Self.cue(2, "Wind", Self.audio())])
+        try await run(2, for: 2)
+        guard case .success = await store.transport(.preview(cue: Self.id(1))) else { return XCTFail("preview") }
+        try await play(5)
+        await soon("the preview has a row") {
+            self.side.activeCues.contains(Self.id(1)) && self.store.previews[Self.id(1)] != nil
+        }
+        try assertLeads(1, loc("cue.previewing"))
+        XCTAssertFalse(try cell(1).pauseButton.isEnabled)
+        try await scrub(1, to: 0.5)
+        await soon("the preview moved") { abs((self.store.previews[Self.id(1)]?.elapsed ?? 0) - 30) < 0.4 }
+        XCTAssertNotEqual(store.cueStates[Self.id(1)]?.state, .running, "the cue of the show is not started")
+        XCTAssertLessThan(elapsed(2), 10)
+        try cell(1).panicButton.performClick(nil)
+        try await play(2)
+        await soon("the panic button ends the preview") { !self.side.activeCues.contains(Self.id(1)) }
+        guard case .success = await store.transport(.preview(cue: Self.id(1), audition: true)) else {
+            return XCTFail("audition")
+        }
+        try await play(2)
+        await soon { self.side.activeCues.contains(Self.id(1)) && self.store.previews[Self.id(1)] != nil }
+        try assertLeads(1, loc("cue.auditioning"))
+        try await scrub(1, to: 0.5)
+        await soon { abs((self.store.previews[Self.id(1)]?.elapsed ?? 0) - 30) < 0.4 }
+    }
+
+    func testFlow11ItWorksInShowModeAndIsNoEdit() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio())])
+        let before = (store.revision, store.document?.dirty, store.document?.canUndo, store.document?.undoName)
+        _ = await store.setShowMode(true).value
+        await soon { self.wc.isShowMode }
+        try await run(1, for: 2)
+        try await scrub(1, to: 0.5)
+        await soon("it moved") { abs(self.elapsed(1) - 30) < 0.3 }
+        XCTAssertEqual(store.revision, before.0, "no edit")
+        XCTAssertEqual(store.document?.dirty, before.1)
+        XCTAssertEqual(store.document?.canUndo, before.2)
+        XCTAssertEqual(store.document?.undoName, before.3)
+    }
+
+    /// Closing the window while a row is held tells nothing.
+    func testAWindowClosedWhileARowIsHeldTellsNothing() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio())])
+        try await run(1, for: 2)
+        let row = try press(1, at: 0.5)
+        let sidebar = side
+        let window = try XCTUnwrap(wc.window)
+        window.close()
+        XCTAssertNil(sidebar.scrubHold)
+        window.sendEvent(
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: row.convert(NSPoint(x: 10, y: 10), to: nil), modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                    pressure: 0)))
+        XCTAssertEqual(told, [])
+    }
+}
+
+extension ActiveCueCell {
+    /// A mouse event at `fraction` along the row, as the window would give it.
+    func mouse(_ type: NSEvent.EventType, at fraction: Double) throws -> NSEvent {
+        let point = convert(NSPoint(x: bounds.width * fraction, y: bounds.height / 2), to: nil)
+        return try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+}
