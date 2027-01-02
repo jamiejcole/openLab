@@ -498,6 +498,16 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(vc.groupLoopCheck.state, .on)
         XCTAssertEqual(vc.groupShuffleCheck.state, .on)
         XCTAssertTrue(vc.groupLoopCheck.isEnabled)
+        // With its tab open, as a remote's write of one of them over OSC arrives.
+        vc.tabView.selectTabViewItem(withIdentifier: "playlist")
+        for (loop, shuffle) in [(false, true), (true, false)] {
+            try await setModeElsewhere(
+                .object(["type": .string("playlist"), "loop": .bool(loop), "shuffle": .bool(shuffle)]))
+            await assertEventually("loop \(loop), shuffle \(shuffle)") {
+                self.vc.groupLoopCheck.state == (loop ? .on : .off)
+                    && self.vc.groupShuffleCheck.state == (shuffle ? .on : .off)
+            }
+        }
     }
 
     func testRechoosingPlaylistKeepsLoopAndShuffleAndSendsNothing() async throws {
