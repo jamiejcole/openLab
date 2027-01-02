@@ -18455,16 +18455,26 @@ fn narrow_sidebar(s: &mut Screen, title: &str) {
     assert!(s.scrub_cell(title).width() < 220.0);
 }
 
-/// At the narrowest sidebar a held row drops its state word and keeps both times.
+/// At the narrowest sidebar a held row drops its state word and keeps both times. A post-wait's
+/// word is the one that fits beside both in no system font.
 #[test]
 fn a_held_row_too_narrow_for_its_word_keeps_both_times() {
-    use openlab_core::protocol::TransportAction as T;
-    let (mut s, id, title) = a_long_sound(10.0);
-    transport(&mut s, T::Pause { cue: id });
-    s.advance(0.1);
+    let mut s = Screen::workspace();
+    let cues = playing_sounds(&mut s, &[10.0, 60.0]);
+    let (id, title) = cues[0].clone();
+    prop(&mut s, id, CueProperty::PostWait { value: 60.0 });
+    let value = ContinueMode::AutoContinue;
+    prop(&mut s, id, CueProperty::ContinueMode { value });
+    start_cue(&mut s, id);
+    s.advance(20.0);
+    show_active(&mut s, 1);
+    assert_eq!(s.store().state(id).state, WireCueState::PostWaiting);
     narrow_sidebar(&mut s, &title);
     let rest = s.active_words(&title);
-    assert!(rest.starts_with("Paused  -00:"), "the word stays: {rest}");
+    assert!(
+        rest.starts_with("Post-waiting  -00:"),
+        "the word stays: {rest}"
+    );
     let cell = s.scrub_cell(&title);
     s.button(Screen::along(cell, 0.75), true);
     assert_eq!(s.active_words(&title), "00:45.00  -00:15.00");
@@ -18473,7 +18483,7 @@ fn a_held_row_too_narrow_for_its_word_keeps_both_times() {
     s.advance(0.1);
     let after = s.active_words(&title);
     assert!(
-        after.starts_with("Paused  -00:"),
+        after.starts_with("Post-waiting  -00:1"),
         "the word is back: {after}"
     );
 }
