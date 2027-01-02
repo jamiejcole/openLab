@@ -7753,8 +7753,13 @@ impl Course<'_> {
             .find(|i| is_nested(&self.children[*i]))
     }
 
-    /// `act` moves what plays in the nested child `i` at `t`.
+    /// `act` moves what plays in the nested child `i` at `t`, and the playlist goes on from there.
     fn move_inside(&mut self, i: usize, t: u64, act: impl FnOnce(&mut Inside, [u64; 3])) {
+        self.change_inside(i, t, act);
+        self.until(t);
+    }
+
+    fn change_inside(&mut self, i: usize, t: u64, act: impl FnOnce(&mut Inside, [u64; 3])) {
         self.nested_end(i, t);
         act(
             self.inside.get_mut(&i).unwrap(),
@@ -7767,11 +7772,11 @@ impl Course<'_> {
         for (_, over) in self.leaving.iter_mut().filter(|(of, _)| *of == i) {
             *over = end;
         }
-        self.until(t);
     }
 
     /// The whole playlist was paused and goes on at `t`, and with it what was paused in it before.
-    /// Whether the next one still falls is looked at again.
+    /// Whether the next one still falls is looked at again, once all of it goes on: between two of them
+    /// the end of one would be taken for unknown.
     fn resumed(&mut self, t: u64) {
         if let Some(now) = self.now.as_mut() {
             now.due = now.due.min(now.planned.max(t));
@@ -7781,8 +7786,9 @@ impl Course<'_> {
             .iter()
             .filter(|(_, inside)| inside.held.is_some());
         for i in held.map(|(i, _)| *i).collect::<Vec<_>>() {
-            self.move_inside(i, t, |inside, _| resume(inside, t));
+            self.change_inside(i, t, |inside, _| resume(inside, t));
         }
+        self.until(t);
     }
 }
 
@@ -8146,6 +8152,25 @@ proptest! {
     ) {
         a_playlists_course(&children, settings, &steps)?;
     }
+}
+
+/// A looping playlist of two playlists, on the sample the second would join the first, which still
+/// falls: a sound in each is paused by itself, then the whole is paused and goes on. Both go on on one
+/// sample, so the end of the second is known and the first starts again as soon as its fall is over.
+#[test]
+fn a_resumed_playlist_joins_by_all_that_goes_on_in_it() {
+    let children = [(8, 734, false, true), (8, 430, false, true)];
+    let steps = [
+        (443, 3, 1),
+        (759, 12, 1),
+        (0, 7, 1),
+        (30, 9, 85),
+        (1113, 9, 377),
+        (713, 3, 1),
+        (1440, 12, 1004),
+        (0, 12, 409),
+    ];
+    a_playlists_course(&children, (965, true), &steps).unwrap();
 }
 
 /// The mark names what a start plays, but on a sample where that cue has gone round and round already:
