@@ -600,3 +600,256 @@ fn a_stop_of_everything_after_a_scrub_leaves_nothing() {
         assert!(started(&mut rig, 1010, 20_000).is_empty(), "{what:?}");
     }
 }
+
+/// A Fade of cue 9's master to silence over 4 s, evenly.
+fn short_fade(n: u128, pre_wait: f64, stop: bool) -> Cue {
+    let mut c = timed(even_fade(n, stop), pre_wait, 0.0, DNC);
+    if let CueKind::Fade {
+        duration, target, ..
+    } = &mut c.kind
+    {
+        (*duration, *target) = (4.0, Some(id(9)));
+    }
+    c
+}
+
+/// `group` with the sound 9 beside it, both started, and the clock on 2 s: the Fade in the group
+/// is half way.
+fn beside(group: Cue) -> Rig {
+    let mut rig = Rig::new(vec![timed(group, 0.0, 0.0, AF), memo(2), sound(9)]);
+    rig.start(0, 9);
+    rig.start(0, 1);
+    (1..=200).for_each(|t| drop(rig.tick(t * 10)));
+    assert!((heard(&rig, 2000) - 0.5).abs() < 0.01);
+    rig
+}
+
+/// The master of cue 9, which a Fade moves.
+fn heard(rig: &Rig, at: SampleTime) -> f32 {
+    rig.level(9, LevelParam::Master, at).unwrap()
+}
+
+/// The groups a 4 s Fade can be passed over in, with a time in them past it.
+fn with_a_fade(stop: bool) -> Vec<(&'static str, Cue, f64)> {
+    let fade = || short_fade(11, 0.0, stop);
+    let list = |n, last: Cue| group_of(n, PLAYLIST, vec![fade(), last]);
+    let after = || wait(13, 10.0);
+    let chain = GroupMode::StartFirstAndGoToNext;
+    vec![
+        ("playlist", list(1, after()), 6.0),
+        (
+            "timeline",
+            group_of(1, GroupMode::Timeline, vec![fade(), after()]),
+            6.0,
+        ),
+        (
+            "playlist in a playlist",
+            group_of(1, PLAYLIST, vec![list(20, wait(12, 1.0)), after()]),
+            6.0,
+        ),
+        (
+            "playlist in a timeline",
+            group_of(1, GroupMode::Timeline, vec![list(20, after())]),
+            6.0,
+        ),
+        (
+            "timeline two deep",
+            group_of(
+                1,
+                PLAYLIST,
+                vec![
+                    group_of(
+                        20,
+                        PLAYLIST,
+                        vec![group_of(21, GroupMode::Timeline, vec![fade()])],
+                    ),
+                    after(),
+                ],
+            ),
+            6.0,
+        ),
+        (
+            "start first in a playlist",
+            group_of(
+                1,
+                PLAYLIST,
+                vec![group_of(20, chain, vec![fade()]), after()],
+            ),
+            6.0,
+        ),
+    ]
+}
+
+#[test]
+fn a_fade_under_way_that_is_passed_has_done_what_it_does() {
+    for (what, group, to) in with_a_fade(false) {
+        let mut rig = beside(group);
+        let out = rig.scrub(2000, 1, to);
+        assert!(voice_stops(&out).is_empty(), "{what}: {out:?}");
+        rig.tick(2010);
+        assert!(heard(&rig, 2010) < 1e-3, "{what}");
+        assert_eq!(rig.state(11), CueState::Idle, "{what}");
+        assert_eq!(rig.state(13), CueState::Running, "{what}");
+        // Gone by then, it is not moved again, and its group is over with what plays.
+        let _ = started(&mut rig, 2020, 9000);
+        assert!(heard(&rig, 9000) < 1e-3, "{what}");
+    }
+    for (what, group, to) in with_a_fade(true) {
+        let mut rig = beside(group);
+        let out = rig.scrub(2000, 1, to);
+        assert_eq!(voice_stops(&out).len(), 1, "{what}: {out:?}");
+        assert_eq!(rig.state(9), CueState::Idle, "{what}");
+        assert_eq!(rig.state(13), CueState::Running, "{what}");
+        let follows = started(&mut rig, 2010, 20_000);
+        let second = follows.iter().filter(|(cue, _)| *cue == id(2)).count();
+        assert_eq!(second, 1, "{what}: {follows:?}");
+        assert_eq!(rig.state(1), CueState::Idle, "{what}");
+    }
+}
+
+#[test]
+fn a_fade_passed_while_paused_stops_its_target_on_the_resume_alone() {
+    for (what, group, to) in with_a_fade(true) {
+        for back in [None, Some(1.0)] {
+            let mut rig = beside(group.clone());
+            rig.pause(2000, 1);
+            // Past it, and further.
+            for (now, to) in [(2100, to), (2200, to + 1.0)] {
+                let out = rig.scrub(now, 1, to);
+                assert!(voice_stops(&out).is_empty(), "{what}: {out:?}");
+                assert!(heard(&rig, now + 10) < 1e-3, "{what}");
+            }
+            assert!(started(&mut rig, 2210, 3000).is_empty(), "{what}");
+            assert_eq!(rig.state(9), CueState::Running, "{what}");
+            let Some(back) = back else {
+                let out = rig.resume(3000, 1);
+                assert_eq!(voice_stops(&out).len(), 1, "{what}: {out:?}");
+                assert_eq!(rig.state(13), CueState::Running, "{what}");
+                let follows = started(&mut rig, 3010, 20_000);
+                let second = follows.iter().filter(|(cue, _)| *cue == id(2)).count();
+                assert_eq!(second, 1, "{what}: {follows:?}");
+                continue;
+            };
+            // Back in it, it has the level of that time, or begins again from it, and stops its
+            // target at its own end.
+            rig.scrub(3000, 1, back);
+            let level = heard(&rig, 3010);
+            let anew = what.starts_with("start first");
+            let want = if anew { 1.0 } else { 0.75 };
+            assert!((level - want).abs() < 0.01, "{what}: {level}");
+            let mut stops = voice_stops(&rig.resume(4000, 1)).len();
+            (401..700).for_each(|t| stops += voice_stops(&rig.tick(t * 10)).len());
+            assert_eq!((stops, rig.state(9)), (0, CueState::Fading), "{what}");
+            let out: Vec<_> = (700..=710).flat_map(|t| rig.tick(t * 10)).collect();
+            assert_eq!(voice_stops(&out).len(), 1, "{what}: {out:?}");
+            assert_eq!(rig.state(9), CueState::Idle, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_fade_that_starts_after_the_new_time_gives_its_levels_back() {
+    let fade = || short_fade(11, 0.0, true);
+    let list = |children| group_of(20, PLAYLIST, children);
+    let groups = [
+        ("playlist", vec![wait(10, 1.0), fade(), wait(13, 9.0)]),
+        (
+            "nested",
+            vec![wait(10, 1.0), list(vec![fade(), wait(13, 9.0)])],
+        ),
+        (
+            "start first",
+            vec![
+                wait(10, 1.0),
+                group_of(20, GroupMode::StartFirstAndGoToNext, vec![fade()]),
+            ],
+        ),
+    ];
+    for (what, children) in groups {
+        for pause in [false, true] {
+            let group = group_of(1, PLAYLIST, children.clone());
+            let mut rig = Rig::new(vec![group, sound(9)]);
+            rig.start(0, 9);
+            rig.start(0, 1);
+            (1..=300).for_each(|t| drop(rig.tick(t * 10)));
+            if pause {
+                rig.pause(3000, 1);
+                // Past it and back before it, all is as before the Fade.
+                rig.scrub(3000, 1, 9.0);
+            }
+            rig.scrub(3010, 1, 0.5);
+            assert!((heard(&rig, 3030) - 1.0).abs() < 1e-3, "{what} {pause}");
+            if pause {
+                assert!(voice_stops(&rig.resume(3030, 1)).is_empty(), "{what}");
+            }
+            assert_eq!(rig.state(9), CueState::Running, "{what} {pause}");
+            assert_eq!(rig.state(10), CueState::Running, "{what} {pause}");
+        }
+    }
+}
+
+#[test]
+fn a_child_a_passed_fade_stops_is_as_it_would_be_by_then() {
+    // (the children beside the Fade of 1 to 5 s, its target, whether it and cue 12 play at 8 s)
+    let fade = |target| {
+        let mut c = short_fade(11, 1.0, true);
+        if let CueKind::Fade { target: t, .. } = &mut c.kind {
+            *t = Some(id(target));
+        }
+        c
+    };
+    let list = |a: Cue, b: Cue| group_of(20, PLAYLIST, vec![a, b]);
+    let cases = [
+        ("a sound beside it", sound(21), (false, false)),
+        (
+            "the child of a playlist",
+            list(sound(21), sound(12)),
+            (false, false),
+        ),
+        (
+            "one due before the end",
+            list(wait(12, 4.0), sound(21)),
+            (false, false),
+        ),
+        (
+            "one due after the end",
+            list(wait(12, 6.0), sound(21)),
+            (true, false),
+        ),
+        (
+            "one over before the end",
+            list(wait(21, 3.0), sound(12)),
+            (false, true),
+        ),
+    ];
+    for (what, other, plays) in cases {
+        for pause in [false, true] {
+            let children = vec![other.clone(), fade(21), wait(13, 20.0)];
+            let mut rig = Rig::new(vec![group_of(1, GroupMode::Timeline, children)]);
+            let lengths = vec![(id(21), Some(20_000)), (id(12), Some(20_000))];
+            rig.at(0, Input::CueLengths { lengths });
+            rig.start(0, 1);
+            (1..=200).for_each(|t| drop(rig.tick(t * 10)));
+            if pause {
+                rig.pause(2000, 1);
+            }
+            rig.scrub(2000, 1, 8.0);
+            if pause {
+                rig.resume(3000, 1);
+            }
+            rig.tick(3010);
+            let on = (rig.state(21).is_active(), rig.state(12).is_active());
+            assert_eq!(on, plays, "{what}, paused: {pause}");
+            assert_eq!(rig.state(13), CueState::Running, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_child_disarmed_since_it_started_is_moved_and_not_taken_to_its_start() {
+    let children = vec![short_fade(11, 0.0, false), wait(13, 10.0)];
+    let mut rig = beside(group_of(1, GroupMode::Timeline, children));
+    rig.find_mut(11).armed = false;
+    rig.scrub(2000, 1, 3.0);
+    assert!((heard(&rig, 2010) - 0.25).abs() < 0.01);
+}

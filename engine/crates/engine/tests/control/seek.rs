@@ -1548,12 +1548,8 @@ fn a_dragged_timeline_or_playlist_has_its_children_where_they_are_by_then() {
     );
     let heard = first_nonzero(&second[begins + 200..]).unwrap() + 200;
     assert!(heard.abs_diff(2000) <= 2 * BLOCK as usize, "{heard}");
-    let looped = GroupMode::Playlist {
-        loop_: false,
-        shuffle: false,
-    };
     let children = vec![audio(11, &path, 0), audio(12, &path, 1)];
-    let mut s = show(workspace(vec![group(1, looped, children)]));
+    let mut s = show(workspace(vec![group(1, ONE_BY_ONE, children)]));
     start(&mut s, 1);
     s.run(800);
     let begins = s.now() as usize;
@@ -1568,6 +1564,107 @@ fn a_dragged_timeline_or_playlist_has_its_children_where_they_are_by_then() {
         (4600.0 - 3.0 * BLOCK as f64..=4600.0).contains(&heard),
         "{heard}"
     );
+}
+
+/// The sound 1 on the first channel, and the group 3 beside it, both started, with the Fade 2 of
+/// a second on it half way.
+fn faded_beside(
+    stop: bool,
+    group: impl FnOnce(Vec<openlab_core::Cue>) -> openlab_core::Cue,
+) -> OfflineShow {
+    let mut fade = fade_and_stop(1.0);
+    if let CueKind::Fade {
+        stop_target_when_done,
+        ..
+    } = &mut fade.kind
+    {
+        *stop_target_when_done = stop;
+    }
+    let after = audio(12, &wav(&ramp(32_000)), 1);
+    let music = audio(1, &wav(&dc(80_000, 0.5)), 0);
+    let mut s = show(workspace(vec![music, group(vec![fade, after])]));
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 3);
+    s.run(4000);
+    let half = *s.channel(0).last().unwrap();
+    assert!((0.1..0.4).contains(&half), "{half}");
+    s
+}
+
+const ONE_BY_ONE: GroupMode = GroupMode::Playlist {
+    loop_: false,
+    shuffle: false,
+};
+
+/// Group 3, a playlist of a Fade and a sound, dragged from the middle of the Fade into the sound.
+fn dragged_past_a_fade(group: impl FnOnce(Vec<openlab_core::Cue>) -> openlab_core::Cue) {
+    let mut s = faded_beside(false, group);
+    let begins = s.now() as usize;
+    scrub(&mut s, 3, 10_000);
+    s.run(4000);
+    let music = s.channel(0);
+    // To -40 dB at once, never up on the way, and it stays there.
+    let was = music[begins - 1];
+    assert!(music[begins..].iter().all(|v| *v <= was + 1e-3));
+    let after = music[begins + 400];
+    assert!((after - 0.005).abs() < 1e-3, "{after}");
+    assert!(music[begins + 400..].iter().all(|v| *v == after));
+    assert_eq!(state(&s, 1), CueState::Running);
+    assert!(s.channel(1)[begins + 400..].iter().all(|v| *v > 0.0));
+}
+
+#[test]
+fn a_playlist_dragged_past_a_fade_under_way_leaves_its_target_at_the_fades_end() {
+    dragged_past_a_fade(|children| group(3, ONE_BY_ONE, children));
+}
+
+#[test]
+fn a_fade_in_a_nested_group_dragged_past_leaves_its_target_at_its_end() {
+    dragged_past_a_fade(|mut children| {
+        let after = children.pop().unwrap();
+        group(3, ONE_BY_ONE, vec![group(4, ONE_BY_ONE, children), after])
+    });
+}
+
+#[test]
+fn a_fade_and_stop_dragged_past_in_a_running_group_stops_its_target() {
+    for mode in [GroupMode::Timeline, ONE_BY_ONE] {
+        let mut s = faded_beside(true, |children| group(3, mode, children));
+        let begins = s.now() as usize;
+        scrub(&mut s, 3, 10_000);
+        s.run(2000);
+        assert_eq!(state(&s, 1), CueState::Idle, "{mode:?}");
+        let last = last_nonzero(&s.channel(0)).unwrap();
+        assert!(last < begins + 400, "{mode:?}: {last} {begins}");
+    }
+}
+
+#[test]
+fn a_fade_and_stop_dragged_past_and_back_while_paused_stops_its_target_at_its_own_end() {
+    for mode in [GroupMode::Timeline, ONE_BY_ONE] {
+        let mut s = faded_beside(true, |children| group(3, mode, children));
+        act(&mut s, TransportAction::Pause { cue: id(3) });
+        s.run(400);
+        scrub(&mut s, 3, 10_000);
+        s.run(800);
+        assert_eq!(state(&s, 1), CueState::Running, "{mode:?}");
+        let low = *s.channel(0).last().unwrap();
+        assert!((low - 0.005).abs() < 1e-3, "{mode:?}: {low}");
+        scrub(&mut s, 3, 2000);
+        s.run(800);
+        let back = *s.channel(0).last().unwrap();
+        assert!(back > 0.2, "{mode:?}: {back}");
+        act(&mut s, TransportAction::Resume { cue: id(3) });
+        let resumed = s.now() as usize;
+        s.run(8000);
+        assert_eq!(state(&s, 1), CueState::Idle, "{mode:?}");
+        let last = last_nonzero(&s.channel(0)).unwrap();
+        assert!(
+            last.abs_diff(resumed + 6000) <= 3 * BLOCK as usize,
+            "{mode:?}: {last} {resumed}"
+        );
+    }
 }
 
 #[test]

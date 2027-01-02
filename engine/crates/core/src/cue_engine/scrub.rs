@@ -8,8 +8,8 @@ use crate::cue::{Cue, CueKind, GroupMode};
 use crate::model::CueId;
 
 use super::group::Step;
-use super::operations::StopHow;
 use super::run::{Exit, Phase, PlaylistRun, Run, Slot, Voice};
+use super::scrub_fade::Stops;
 use super::seek::MoveTo;
 use super::time::SampleTime;
 use super::types::{Action, ScrubOf, SeekOf};
@@ -26,7 +26,7 @@ fn plays_a_file(kind: &CueKind) -> bool {
 
 impl Run {
     /// The sample its timers stand on: the pause's, or now (its start, if that is still ahead).
-    fn stands_on(&self, now: SampleTime) -> SampleTime {
+    pub(super) fn stands_on(&self, now: SampleTime) -> SampleTime {
         let start = match self.phase {
             Phase::Action { start, .. } => start,
             Phase::PreWait { .. } | Phase::Done => 0,
@@ -76,7 +76,10 @@ impl CueEngine {
     /// Moves the action of `cue` to `to` samples in.
     fn scrub_action(&mut self, cue: CueId, to: SampleTime, cx: &mut Ctx) {
         match self.slots.run(&cue) {
-            Some(run) if run.group.is_some() => self.scrub_group(cue, to, 0, cx),
+            Some(run) if run.group.is_some() => {
+                let stops = self.stops_ahead(cue, cx);
+                self.scrub_group(cue, to, 0, &stops, cx);
+            }
             Some(run) if run.voice == Voice::None => self.scrub_silent(cue, to, cx),
             Some(_) => self.scrub_voice(cue, to, SeekOf::Action, cx),
             None => {}
@@ -86,7 +89,7 @@ impl CueEngine {
     /// An action with no voice and a known end (a wait, a fade, messages sent over a time): it
     /// is `to` samples in on the sample it stands on, and ends when the rest has passed. An
     /// auto-continue keeps its time, but for a Wait's, whose post-wait is its action.
-    fn scrub_silent(&mut self, cue: CueId, to: SampleTime, cx: &mut Ctx) {
+    pub(super) fn scrub_silent(&mut self, cue: CueId, to: SampleTime, cx: &mut Ctx) {
         let now = cx.now;
         let waits =
             (self.cue_in(cx.ws, cue)).is_some_and(|c| matches!(c.kind, CueKind::Wait { .. }));
@@ -116,7 +119,7 @@ impl CueEngine {
             net.go_to(to);
         }
         if run.fade.is_some() {
-            self.move_fade(cue, to, cx);
+            self.move_fade(cue, to, true, cx);
         }
     }
 
@@ -129,7 +132,14 @@ impl CueEngine {
     /// The running timeline or playlist `group` is `to` samples into its action: each of its
     /// children goes where it is then. What lies between, a command as well, is passed over. Any
     /// other group has no time that says what plays; it is left alone, as is one that is ending.
-    fn scrub_group(&mut self, group: CueId, to: SampleTime, depth: usize, cx: &mut Ctx) {
+    fn scrub_group(
+        &mut self,
+        group: CueId,
+        to: SampleTime,
+        depth: usize,
+        stops: &Stops,
+        cx: &mut Ctx,
+    ) {
         let now = cx.now;
         let Some(model) = self.cue_in(cx.ws, group) else {
             return;
@@ -153,9 +163,10 @@ impl CueEngine {
         if g.stopping || g.halt.is_some() || g.devamp.is_some() || g.cut_short {
             return;
         }
-        if !matches!(run.phase, Phase::Action { .. }) {
+        let Phase::Action { start, .. } = run.phase else {
             return;
-        }
+        };
+        let was = at.saturating_sub(start).saturating_add(run.action_offset);
         // What ended while it was paused is judged again below.
         (g.pending, g.advance) = (None, false);
         run.phase = Phase::Action {
@@ -164,19 +175,14 @@ impl CueEngine {
         };
         run.action_offset = to;
         self.move_group_blend(model, cx);
-        let left = cx.vacated.len();
         match mode {
-            GroupMode::Playlist { .. } => self.scrub_playlist(group, children, to, depth, cx),
+            GroupMode::Playlist { .. } => {
+                self.scrub_playlist(group, children, (was, to), depth, stops, cx);
+            }
             _ => {
                 for child in children {
-                    self.scrub_child(group, child, to, (paused, depth), cx);
+                    self.scrub_child(group, child, to, (paused, depth), stops, cx);
                 }
-            }
-        }
-        // Passed over, not stopped: a group left with nothing to play is over.
-        for (started_in, _, exit) in cx.vacated.iter_mut().skip(left) {
-            if *started_in == Some(group) {
-                *exit = Exit::Completed;
             }
         }
         // Nothing plays there: a paused one ends on its resume, also when nothing did before.
@@ -195,16 +201,18 @@ impl CueEngine {
         child: &Cue,
         time: SampleTime,
         (paused, depth): (bool, usize),
+        stops: &Stops,
         cx: &mut Ctx,
     ) {
-        if self.scrub_in_place(group, child, time, depth, cx) {
+        if self.scrub_in_place(group, child, time, depth, stops, cx) {
             return;
         }
         let over = (self.nominal_span(child, 1, cx)).is_some_and(|span| time >= span);
         match self.slots.get(&child.id) {
             // Started apart from the group, it is not the group's to move.
             Some(Slot::Active(run)) if run.started_in != Some(group) => return,
-            Some(Slot::Active(_)) => self.pass_over(child.id, cx),
+            // In its action it would have stayed, but for a time before its start.
+            Some(Slot::Active(_)) => self.pass_over(group, child.id, false, stops, cx),
             Some(Slot::Broken(_) | Slot::Lost(_)) => return,
             Some(Slot::Loaded(_)) | None => {}
         }
@@ -219,15 +227,6 @@ impl CueEngine {
         }
     }
 
-    /// Ends what the run of `cue` and of all in it do, at once and with nothing after it. A Fade
-    /// gives its levels back first: it has not begun.
-    fn pass_over(&mut self, cue: CueId, cx: &mut Ctx) {
-        if self.slots.run(&cue).is_some_and(|run| run.fade.is_some()) {
-            self.scrub_silent(cue, 0, cx);
-        }
-        self.stop_tree(cue, StopHow::Cut, cx);
-    }
-
     /// Moves the run `group` has of `child` to `time` samples after its start, if it can go on as
     /// the same run there: it is in its action and stays there (or comes to its end), or its
     /// pre-wait is the less or is over. False if it cannot, or there is none.
@@ -237,11 +236,19 @@ impl CueEngine {
         child: &Cue,
         time: SampleTime,
         depth: usize,
+        stops: &Stops,
         cx: &mut Ctx,
     ) -> bool {
         let now = cx.now;
         let pre_wait = cx.secs(child.pre_wait, &self.config);
-        let span = self.nominal_span(child, 1, cx);
+        let acts = (self.slots.run(&child.id))
+            .is_some_and(|run| matches!(run.phase, Phase::Action { .. }));
+        // One that is in its action lasts as long as that does, disarmed meanwhile or not.
+        let span = if acts {
+            (self.action_length_of(child, cx)).map(|action| action.saturating_add(pre_wait))
+        } else {
+            self.nominal_span(child, 1, cx)
+        };
         let Some(run) = self.slots.run_mut(&child.id) else {
             return false;
         };
@@ -281,14 +288,16 @@ impl CueEngine {
                 let to = span
                     .map_or(time, |span| time.min(span))
                     .saturating_sub(pre_wait);
-                // Its end is passed, and what it would do there with it.
-                if let Some(fade) = run.fade.as_mut()
-                    && span.is_some_and(|span| time >= span)
-                {
-                    fade.stop_target = None;
+                run.passed = false;
+                if let Some(fade) = run.fade.as_mut() {
+                    if span.is_some_and(|span| time >= span) {
+                        self.fade_to_its_end(child.id, stops, cx);
+                        return true;
+                    }
+                    fade.passed = None;
                 }
                 if run.group.is_some() {
-                    self.scrub_group(child.id, to, depth.saturating_add(1), cx);
+                    self.scrub_group(child.id, to, depth.saturating_add(1), stops, cx);
                 } else {
                     self.scrub_action(child.id, to, cx);
                 }
@@ -305,8 +314,9 @@ impl CueEngine {
         &mut self,
         group: CueId,
         children: &[Cue],
-        to: SampleTime,
+        (was, to): (SampleTime, SampleTime),
         depth: usize,
+        stops: &Stops,
         cx: &mut Ctx,
     ) {
         let (order, current) = match self.slots.run(&group).and_then(|r| r.group.as_ref()) {
@@ -321,17 +331,43 @@ impl CueEngine {
             (aim.child).and_then(|a| Some((a, children.get(self.position_in(children, a.cue)?)?)));
         let mut stays = None;
         if let Some((a, child)) = aimed
-            && let Some((cue, seq)) = current
-            && cue == a.cue
-            && (self.slots.run(&cue)).is_some_and(|run| run.seq == seq && !run.has_left())
-            && self.scrub_in_place(group, child, a.from, depth, cx)
+            && let Some(run) = self.slots.run(&a.cue)
+            && let (seq, passed) = (run.seq, run.passed)
+            && (passed && self.has_times(child) || current == Some((a.cue, seq)) && !run.has_left())
+            && self.scrub_in_place(group, child, a.from, depth, stops, cx)
         {
-            stays = Some(cue);
-        }
-        for id in self.slots.children(group) {
-            if Some(id) != stays {
-                self.pass_over(id, cx);
+            stays = Some(a.cue);
+            if passed {
+                // Back from being passed over: it is the one that plays again, and the one loaded to
+                // start in its place is not to start there when its turn comes.
+                self.clear_for_aim(group, &aim, to, cx);
+                self.set_place(group, Some((a.cue, seq)), a.place, &aim.order);
+                self.begin_blend(child, cx);
             }
+        }
+        let running = self.slots.children(group);
+        let place = |id: CueId| match aim.order.is_empty() {
+            true => self.position_in(children, id),
+            false => aim.order.iter().position(|c| *c == id),
+        };
+        // In a looping one a later time can fall in an earlier child.
+        let rounds = matches!(
+            self.cue_in(cx.ws, group).map(|g| &g.kind),
+            Some(CueKind::Group {
+                mode: GroupMode::Playlist { loop_: true, .. },
+                ..
+            })
+        );
+        let is_past = |id: CueId| match aim.child {
+            Some(a) => (rounds && to > was) || place(id).is_none_or(|place| place < a.place),
+            None => true,
+        };
+        let others: Vec<(CueId, bool)> = (running.into_iter())
+            .filter(|id| Some(*id) != stays)
+            .map(|id| (id, is_past(id)))
+            .collect();
+        for (id, past) in others {
+            self.pass_over(group, id, past, stops, cx);
         }
         if stays.is_some() {
             return;
@@ -340,8 +376,15 @@ impl CueEngine {
             self.load_aimed(child, time, self.route_of(group), cx);
         }
         let Some((a, _)) = aimed else {
+            // At its end it has no child it waits for, also not one that is there for its Fade yet.
+            if let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group)
+                && let Some(playlist) = g.playlist.as_mut()
+            {
+                playlist.current = None;
+            }
             return;
         };
+        self.set_place(group, None, a.place, &aim.order);
         let Some(Run {
             group: Some(g),
             paused_at,
@@ -350,16 +393,29 @@ impl CueEngine {
         else {
             return;
         };
-        g.playlist = Some(PlaylistRun {
-            current: None,
-            index: a.place,
-            order: aim.order,
-            pos: a.place,
-        });
         if paused_at.is_some() {
             g.advance = true;
         } else {
             self.playlist_next(group, cx.now, Step::ByHand, cx);
+        }
+    }
+
+    /// The running playlist `group` stands at `place` of its pass, where `current` plays or nothing
+    /// does yet.
+    fn set_place(
+        &mut self,
+        group: CueId,
+        current: Option<(CueId, u64)>,
+        place: usize,
+        order: &[CueId],
+    ) {
+        if let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group) {
+            g.playlist = Some(PlaylistRun {
+                current,
+                index: place,
+                order: order.to_vec(),
+                pos: place,
+            });
         }
     }
 

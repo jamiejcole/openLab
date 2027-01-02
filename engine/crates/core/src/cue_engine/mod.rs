@@ -37,6 +37,7 @@ mod revert;
 mod rng;
 mod run;
 mod scrub;
+mod scrub_fade;
 mod second;
 mod seek;
 mod send;

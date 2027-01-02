@@ -106,6 +106,7 @@ impl CueEngine {
                     picture_curve: level_curve.clone(),
                     curve: level_curve,
                     retimed: false,
+                    passed: None,
                     taken_over: false,
                 });
             }
@@ -163,6 +164,7 @@ impl CueEngine {
             curve: level_curve.clone(),
             picture_curve: picture_curve.clone(),
             retimed: false,
+            passed: None,
             taken_over: false,
         };
         let now = cx.now;
@@ -440,7 +442,17 @@ impl CueEngine {
             return;
         };
         let seq = run.seq;
-        if let Some(target) = fade.stop_target {
+        let stops = fade.stop_target.and_then(|target| match fade.passed {
+            None => Some(target),
+            Some(Some(there)) => Some(there),
+            // None it would have met there; but what it has faded does not play on silent.
+            Some(None) => (fade.targets.iter())
+                .any(|(id, seq)| {
+                    *id == target && self.slots.run(id).is_some_and(|run| run.seq == *seq)
+                })
+                .then_some(target),
+        });
+        if let Some(target) = stops {
             let aimed_at = self.target_in(cx.ws, target);
             self.as_of(at, cx, |e, cx| match aimed_at {
                 Some(Target::List(list)) => e.stop_list(cue, list, cx),
@@ -663,8 +675,9 @@ impl CueEngine {
 
     /// The running Fade cue now stands `to` samples into its action (its run does already): every
     /// level it still moves is at once what its curve has there, and goes on from it, ending with
-    /// the action; those of a paused one wait there for the resume.
-    pub(super) fn move_fade(&mut self, cue: CueId, to: SampleTime, cx: &mut Ctx) {
+    /// the action; those of a paused one wait there for the resume. `on`: whether it goes on at all,
+    /// or is about to be cut.
+    pub(super) fn move_fade(&mut self, cue: CueId, to: SampleTime, on: bool, cx: &mut Ctx) {
         let Some(run) = self.slots.run(&cue) else {
             return;
         };
@@ -675,8 +688,9 @@ impl CueEngine {
         let rate = self.config.sample_rate().get();
         // A level that goes on from there steps to where the curve is once the step is over.
         let step = if paused { 0 } else { level::edit_frames(rate) };
+        let on = on && !paused;
         if let Some(patch) = &fade.patch {
-            self.patch_fade_move((cue, seq), patch, to, (&fade.curve, step), cx);
+            self.patch_fade_move((cue, seq), patch, to, (&fade.curve, step, on), cx);
         }
         for r in fade.ramps.iter().filter(|r| r.frames > 0) {
             let Some(target) = self.slots.run_mut(&r.cue).filter(|t| t.seq == r.seq) else {
@@ -690,7 +704,7 @@ impl CueEngine {
                 true if when > first => step,
                 _ => 0,
             };
-            let to = to.saturating_add(glide);
+            let to = to.saturating_add(if on { glide } else { 0 });
             let Some(level) = target.levels.get_mut(&r.param) else {
                 continue;
             };
@@ -722,7 +736,7 @@ impl CueEngine {
             };
             cx.out.push(level::with_shape(ramp, level, gain));
         }
-        if !paused {
+        if on {
             self.resume_fade(cue, cx.now, cx);
         }
     }

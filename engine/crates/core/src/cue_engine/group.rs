@@ -143,7 +143,7 @@ pub(super) fn descendants(cue: &Cue) -> Vec<CueId> {
     out
 }
 
-fn group_mode(cue: &Cue) -> Option<GroupMode> {
+pub(super) fn group_mode(cue: &Cue) -> Option<GroupMode> {
     match &cue.kind {
         CueKind::Group { mode, .. } => Some(*mode),
         _ => None,

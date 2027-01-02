@@ -1742,6 +1742,9 @@ struct Run {
     seen: BTreeSet<CueId>,
     /// The latest sample a command was sent for, per voice (run id), across calls.
     last_at: BTreeMap<RunId, SampleTime>,
+    /// The latest sample a Fade that was scrubbed goes on from: its levels step to the new point
+    /// over 10 ms, and what follows for those voices comes after that, whatever the window.
+    stepped: SampleTime,
     /// Cue starts at one `now` so far, across calls, and the most there may be:
     /// `(now, starts, limit)`.
     starts_at: (SampleTime, usize, usize),
@@ -1841,6 +1844,7 @@ impl Run {
             failed: BTreeSet::new(),
             seen,
             last_at: BTreeMap::new(),
+            stepped: 0,
             starts_at: (0, 0, 0),
             input: Input::Tick,
             held: Vec::new(),
@@ -2004,6 +2008,10 @@ impl Run {
         }
         // Deadlines in `now .. now + lookahead` are committed (end excluded).
         let horizon = self.horizon();
+        if matches!(self.input, Input::Scrub { .. }) {
+            self.stepped = self.stepped.max(horizon) + 10;
+        }
+        let latest = horizon.max(self.stepped);
         if std::env::var_os("OPENLAB_PROP_TRACE").is_some() {
             eprintln!("t={now} {:?}\n    -> {:?}", self.input, actions);
         }
@@ -2155,12 +2163,12 @@ impl Run {
                 | Action::PreviewStart { at, .. }
                 | Action::PreviewStop { at, .. } => {
                     prop_assert!(
-                        *at >= now && *at <= horizon,
+                        *at >= now && *at <= latest,
                         "voice action {:?} dated {} outside {}..={}",
                         action,
                         at,
                         now,
-                        horizon
+                        latest
                     );
                 }
                 Action::SetArmed { cue, armed } => arm.push((*cue, *armed)),
@@ -3609,7 +3617,6 @@ impl Run {
                 cue: target,
                 position: f64::from(s.b) / 50.0,
             },
-            // Its patch was put on another device while it plays (or a stale report of that).
             // The line of its row among the active cues is dragged to another time.
             41 => Input::Scrub {
                 cue: target,
@@ -3620,6 +3627,7 @@ impl Run {
                     _ => ScrubOf::Action,
                 },
             },
+            // Its patch was put on another device while it plays (or a stale report of that).
             33 => match self.engine.run_of(target) {
                 Some(run) if !s.b.is_multiple_of(4) => Input::DeviceMoved { cue: target, run },
                 _ => Input::DeviceMoved {
@@ -4619,7 +4627,7 @@ effects: Default::default(),
     #[test]
     fn a_cue_moved_about_follows_once_and_no_later_than_its_time_left(
         (kind, steps, lookahead) in (
-            0u8..5,
+            0u8..8,
             prop::collection::vec((0u64..1500, 0u8..6, 0u16..1400), 1..30),
             0u64..30,
         ),
@@ -4633,9 +4641,9 @@ effects: Default::default(),
     }
 }
 
-/// Puts `new` in the last group of `level`, up to `depth` groups deep.
 /// A cue of 10 s (a wait, a fade, or a group of such) that follows on is moved, paused and resumed
-/// in any order: the cue after it starts once, when the time its row had left has passed.
+/// in any order: the cue after it starts once, when the time its row had left has passed. A Fade
+/// that begins it and stops the sound beside it does so however it is moved, and not while paused.
 fn moved_about(kind: u8, steps: &[(u64, u8, u16)], lookahead: u64) -> Check {
     let wait = |n, seconds| cue(n, CueKind::Wait { duration: seconds });
     let later = |n, pre, seconds| {
@@ -4672,6 +4680,24 @@ fn moved_about(kind: u8, steps: &[(u64, u8, u16)], lookahead: u64) -> Check {
         }
         2 => group(GroupMode::Timeline, vec![later(3, 1.0, 9.0), inner]),
         3 => group(list, vec![wait(3, 4.0), later(5, 1.0, 5.0)]),
+        5..=7 => {
+            let mut stops = cue(7, fade(9));
+            if let CueKind::Fade {
+                duration,
+                stop_target_when_done,
+                ..
+            } = &mut stops.kind
+            {
+                (*duration, *stop_target_when_done) = (4.0, true);
+            }
+            let mut inner = group(GroupMode::Timeline, vec![stops.clone(), wait(5, 2.0)]);
+            inner.id = cue_id(4);
+            match kind {
+                5 => group(list, vec![stops, wait(3, 6.0)]),
+                6 => group(GroupMode::Timeline, vec![stops, wait(3, 10.0)]),
+                _ => group(list, vec![inner, wait(3, 6.0)]),
+            }
+        }
         _ => group(list, vec![wait(3, 3.0), inner]),
     };
     moved.continue_mode = ContinueMode::AutoFollow;
@@ -4689,13 +4715,17 @@ fn moved_about(kind: u8, steps: &[(u64, u8, u16)], lookahead: u64) -> Check {
         }
         did.extend(engine.handle(&ws, input, now));
         follows.extend((starts(&did).into_iter()).filter(|(cue, _)| *cue == cue_id(2)));
-        (engine.state(c), follows.clone())
+        let sounds = engine.state(cue_id(9)).is_active();
+        (engine.state(c), follows.clone(), sounds)
     };
     call(Input::Tick, 0);
+    if kind > 4 {
+        call(Input::Start { cue: cue_id(9) }, 0);
+    }
     call(Input::Start { cue: c }, 0);
     for &(dt, op, to) in steps {
         now += dt;
-        let (state, _) = call(Input::Tick, now);
+        let (state, _, sounds) = call(Input::Tick, now);
         // In the window before its end, that is settled.
         if !state.is_active() || (held.is_none() && end <= now + 2 * lookahead) {
             break;
@@ -4713,9 +4743,12 @@ fn moved_about(kind: u8, steps: &[(u64, u8, u16)], lookahead: u64) -> Check {
             _ => {
                 let (to, of) = (f64::from(to) / 100.0, ScrubOf::Action);
                 let left = total.saturating_sub(u64::from(to_samples(to)));
-                call(Input::Scrub { cue: c, to, of }, now);
+                let (_, _, sounds_on) = call(Input::Scrub { cue: c, to, of }, now);
                 match &mut held {
-                    Some(held) => *held = left,
+                    Some(held) => {
+                        prop_assert_eq!(sounds_on, sounds, "stopped while paused");
+                        *held = left;
+                    }
                     None => end = now + left,
                 }
             }
@@ -4723,15 +4756,16 @@ fn moved_about(kind: u8, steps: &[(u64, u8, u16)], lookahead: u64) -> Check {
     }
     if held.is_some() {
         now += 10;
-        let (_, before) = call(Input::Tick, now);
+        let (_, before, _) = call(Input::Tick, now);
         prop_assert!(before.is_empty(), "{:?} while paused", before);
         call(Input::Resume { cue: c }, now);
         end = now + held.unwrap_or(0);
     }
-    let mut last = Vec::new();
+    let (mut last, mut sounds) = (Vec::new(), false);
     for at in [end, end + lookahead, end + total, end + 2 * total] {
-        last = call(Input::Tick, at).1;
+        (_, last, sounds) = call(Input::Tick, at);
     }
+    prop_assert!(!sounds, "its Fade has not stopped the sound");
     // A child of a group may have started within the window already, on a sample still to come.
     let window = if kind < 2 { 0 } else { lookahead };
     prop_assert!(
@@ -4748,6 +4782,7 @@ fn to_samples(seconds: f64) -> u32 {
     (seconds * f64::from(RATE)).round() as u32
 }
 
+/// Puts `new` in the last group of `level`, up to `depth` groups deep.
 fn put_in_last(level: &mut Vec<Cue>, depth: u8, new: Cue) {
     match level.last_mut().map(|c| &mut c.kind) {
         Some(CueKind::Group { children, .. }) if depth > 0 => put_in_last(children, depth - 1, new),

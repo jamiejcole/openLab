@@ -90,6 +90,11 @@ Started at `S`, pre-wait `P`, post-wait `W`: action starts at `A = S + P`.
 - A Fade's ramps (`move_fade`, `patch_fade_move`): a step of `edit_frames` to the curve's value at the end of the step, then the rest of the way by `resume_fade`. Paused: held at the value, and the resume goes on. A level another Fade or the operator took over is left.
 - `of: PostWait`: the pending continue alone, its action over.
 - Group (timeline, playlist): a child that can go on as the same run is moved in place (`scrub_in_place`); any other is cleared and loaded to its time by what a load to time uses (`aim_in_pass`, `load_aimed`), then started, or on the resume if paused. Children done by then are cut with no continue (`pass_over`). Start-first and random groups are left alone.
+- A Fade under way in a moved group, at any depth (`scrub_fade.rs`):
+  - Starting after the new time, it gives its levels back and is cut.
+  - Past its end, its levels are at their ends at once and it stands there, its end due now or on the resume, which stops its target. So nothing stops while paused, and a scrub back undoes it. In a playlist its run stays for that beside the child that plays (`Run::passed`), follows nothing and moves nothing on.
+  - What it stops is settled before the move (`stop_ahead`): a target in the group as it is on the Fade's end by the nominal times. One that starts later or is over is left, unless it is the very run the Fade moved; a playlist ends with its child stopped.
+  - Not settled, so the quieter: a group overlapping the next child in a crossfade counts as past, its Fades with it. A Fade in a start-first or random child of a timeline goes on by itself.
 - Paused at the end: `pending` holds the exit, so the end and its follow come once, on the resume.
 
 ### Moving to another device (`DeviceMoved`, AUD-07)
