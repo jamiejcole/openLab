@@ -1441,7 +1441,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let previewOnly = !state.isActive && store.previewing.contains(id)
         // An audition leads with the word, as a paused cue does: it is not heard in the house.
         let auditions = store.auditioning.contains(id) && (previewOnly || !store.previewing.contains(id))
-        let stateStyle = auditions
+        let stateStyle =
+            auditions
             ? CueStateStyle.auditioning(previewOnly ? .running : state) : CueStateStyle.style(for: state)
         let label = previewOnly && !auditions ? loc("cue.previewing") : stateStyle.label
         cell.cue = id

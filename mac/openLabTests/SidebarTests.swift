@@ -1726,7 +1726,9 @@ final class ScrubFlowTests: XCTestCase {
         XCTAssertEqual(scrubs().map(\.1), [.pass])
         XCTAssertEqual(try XCTUnwrap(scrubs().first).0, 8, accuracy: 0.05)
         try await play(0.5)
-        await soon("moved inside the pass") { self.elapsed(1) > 20 && abs(self.elapsed(1).truncatingRemainder(dividingBy: 10) - 8.5) < 0.4 }
+        await soon("moved inside the pass") {
+            self.elapsed(1) > 20 && abs(self.elapsed(1).truncatingRemainder(dividingBy: 10) - 8.5) < 0.4
+        }
         try await play(4)
         await soon("the loop goes on") { self.elapsed(1) > 30 }
         XCTAssertEqual(store.cueStates[Self.id(1)]?.state, .running)
