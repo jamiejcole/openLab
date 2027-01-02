@@ -437,6 +437,11 @@ impl DocCx<'_> {
                 self.tell_listeners(ShowEvent::Went { cue, audition });
             }
         }
+        // Before the changes, so a remote that has seen one reads what goes with it.
+        if let Some(osc) = &self.eng.config.osc {
+            let currents = self.doc.model.engine().playlist_currents();
+            osc.publish_playlist_currents(self.doc.id, currents);
+        }
         if !changes.is_empty() {
             self.observe_changes(&changes);
             self.runtime(changes);

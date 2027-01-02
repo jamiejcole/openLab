@@ -3476,6 +3476,7 @@ impl Control {
         self.eng.announce_closed(doc);
         if let Some(osc) = &self.eng.config.osc {
             osc.publish_go_window(doc, None);
+            osc.publish_playlist_currents(doc, std::iter::empty());
         }
         self.publish_workspaces();
     }

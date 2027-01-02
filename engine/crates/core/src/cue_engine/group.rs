@@ -64,10 +64,23 @@ pub(super) fn step_of(
 pub(super) enum Step {
     /// The operator, or its own start.
     ByHand,
+    /// It is told to play this child: that one or none.
+    Told(CueId),
     /// The child before is over.
     Over,
     /// This child begins to fall, before its end.
     Join(CueId),
+}
+
+/// What a playlist told which child to play does ([`CueEngine::child_to_play`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Told {
+    /// It is on that child already.
+    There,
+    /// It does not run: it starts there.
+    Starts,
+    /// It goes there from this child, if that still plays.
+    Goes(Option<CueId>),
 }
 
 /// What came of that.
@@ -269,7 +282,8 @@ impl CueEngine {
                 let overlap = self.crossfade_of(ws, group).map(|s| s.frames);
                 if !self.playlist_spent(children, (*loop_, overlap), offset, cx) {
                     self.start_at_aim(group, offset, cx);
-                    self.playlist_next(group, at, Step::ByHand, cx);
+                    let step = self.begin_there(group, cx);
+                    self.playlist_next(group, at, step, cx);
                     self.cut_broken_wait(group, at, cx);
                 }
             }
@@ -292,6 +306,201 @@ impl CueEngine {
         if !self.any_busy_child(group) {
             self.resolve_group(group, Exit::Completed, at, cx);
         }
+    }
+
+    /// Puts a starting playlist before the child it was asked to begin with, if any.
+    fn begin_there(&mut self, group: CueId, cx: &Ctx) -> Step {
+        let begin = match self.slots.run_mut(&group) {
+            Some(Run { group: Some(g), .. }) => g.begin.take(),
+            _ => None,
+        };
+        let Some(child) = begin else {
+            return Step::ByHand;
+        };
+        if let Some(state) = self.place_at(group, child, None, cx)
+            && let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group)
+        {
+            g.playlist = Some(state);
+        }
+        Step::Told(child)
+    }
+
+    /// The pass of the playlist `group` with `child` to come next: in the order `order` has (the
+    /// running pass's), else, shuffled, in a new one that opens with it.
+    fn place_at(
+        &mut self,
+        group: CueId,
+        child: CueId,
+        order: Option<Vec<CueId>>,
+        cx: &Ctx,
+    ) -> Option<PlaylistRun> {
+        let Some(CueKind::Group {
+            mode: GroupMode::Playlist { shuffle, .. },
+            children,
+            ..
+        }) = self.cue_in(cx.ws, group).map(|g| &g.kind)
+        else {
+            return None;
+        };
+        let index = self.position_in(children, child)?;
+        let mut order = order.unwrap_or_default();
+        let mut pos = order.iter().position(|id| *id == child);
+        if pos.is_none() && (*shuffle || !order.is_empty()) {
+            order = self.shuffled(children);
+            let place = order.iter().position(|id| *id == child)?;
+            order.swap(0, place);
+            pos = Some(0);
+        }
+        Some(PlaylistRun {
+            current: None,
+            index,
+            order,
+            pos: pos.unwrap_or(index),
+        })
+    }
+
+    /// What the playlist `group`, told `child` now, would do; `Err`: nothing, for the state this cue
+    /// is in. A child that would not start is never gone past to the next one, so all that keeps one
+    /// from it is asked before anything is done.
+    pub(super) fn child_to_play(
+        &self,
+        ws: &Workspace,
+        group: CueId,
+        child: CueId,
+    ) -> Result<Told, CueId> {
+        let Some(CueKind::Group {
+            mode: GroupMode::Playlist { .. },
+            children,
+            ..
+        }) = self.cue_in(ws, group).map(|g| &g.kind)
+        else {
+            return Err(child);
+        };
+        let model = (self.position_in(children, child))
+            .and_then(|at| children.get(at))
+            .ok_or(child)?;
+        let told = match self.slots.get(&group) {
+            None | Some(Slot::Loaded(_)) => Told::Starts,
+            Some(Slot::Active(run))
+                if matches!(run.phase, Phase::Action { .. })
+                    && !run.is_broken()
+                    && !run.panicked =>
+            {
+                let g = (run.group.as_ref())
+                    .filter(|g| !g.stopping && g.devamp.is_none())
+                    .ok_or(group)?;
+                let current = (g.playlist.as_ref().and_then(|p| p.current)).filter(
+                    |(c, seq)| matches!(self.slots.get(c), Some(Slot::Active(r)) if r.seq == *seq),
+                );
+                if current.is_some_and(|(c, _)| c == child) {
+                    return Ok(Told::There);
+                }
+                Told::Goes(current.map(|(c, _)| c))
+            }
+            _ => return Err(group),
+        };
+        let plays = self.is_armed(model)
+            && !self.has_problems(child)
+            && !self.plays_in_show(child)
+            && match self.slots.get(&child) {
+                Some(Slot::Active(_)) => told != Told::Starts && self.is_leaving(child),
+                _ => self.start_path(model) == StartPath::Fresh,
+            };
+        let group_plays = (self.cue_in(ws, group)).is_some_and(|g| self.is_armed(g))
+            && (told != Told::Starts || !self.has_problems(group) && !self.plays_in_show(group));
+        if plays && group_plays {
+            Ok(told)
+        } else {
+            Err(child)
+        }
+    }
+
+    /// `Input::PlaylistGo`: `child` becomes the cue the playlist `group` is on, as QLab 5 does
+    /// when a remote sets it. A playlist that does not run starts there at once, without its
+    /// pre-wait. A playing one starts it now: with its crossfade the cue it was on falls, without
+    /// one that cue plays on to its end; a paused one resumes on the new cue, the paused one
+    /// stopped, as "play next" does. What [`Self::child_to_play`] refuses leaves all as it is.
+    pub(super) fn playlist_go(&mut self, group: CueId, child: CueId, cx: &mut Ctx) {
+        let (ws, at) = (cx.ws, cx.now);
+        let ignored = |cue, e: &Self, cx: &mut Ctx| {
+            let state = e.state(cue);
+            cx.warn(EngineWarning::TriggerIgnored { cue, state });
+        };
+        let current = match self.child_to_play(ws, group, child) {
+            Err(cue) => return ignored(cue, self, cx),
+            Ok(Told::There) => return,
+            Ok(Told::Goes(current)) => current,
+            Ok(Told::Starts) => {
+                self.unload_tree(group, cx);
+                self.start(group, at, self.new_route(), cx);
+                if let Some(Run {
+                    group: Some(g),
+                    phase,
+                    pre_wait_total,
+                    ..
+                }) = self.slots.run_mut(&group)
+                {
+                    *phase = Phase::PreWait { until: at };
+                    *pre_wait_total = 0;
+                    g.begin = Some(child);
+                }
+                return;
+            }
+        };
+        let Some(Run {
+            group: Some(g),
+            phase,
+            paused_at,
+            ..
+        }) = self.slots.run_mut(&group)
+        else {
+            return;
+        };
+        if g.skipped == Some(at) {
+            return ignored(group, self, cx);
+        }
+        g.skipped = Some(at);
+        if g.halt.take().is_some()
+            && let Phase::Action { start, .. } = *phase
+        {
+            *phase = Phase::Action { start, end: None };
+        }
+        let order = g.playlist.as_ref().map(|p| p.order.clone());
+        let paused = paused_at.is_some();
+        let blend = self.crossfade_of(ws, group).filter(|_| !paused);
+        self.as_of(at, cx, |e, cx| {
+            if let Some(current) = current {
+                if paused {
+                    e.stop_tree(current, StopHow::Ring, cx);
+                } else if let Some(blend) = blend {
+                    e.leave(group, current, blend, at, cx);
+                }
+            }
+            if paused {
+                e.resume_moved(group, at, cx);
+            }
+            // It falls, also in a playlist whose crossfade was switched off since.
+            e.cut_leaving(child, at, cx);
+            let placed = e.place_at(group, child, order, cx);
+            if let Some(Run { group: Some(g), .. }) = e.slots.run_mut(&group) {
+                g.playlist = placed;
+            }
+            e.playlist_next(group, at, Step::Told(child), cx);
+            if !e.any_busy_child(group) {
+                let now = cx.now;
+                e.resolve_group(group, Exit::Completed, now, cx);
+            }
+        });
+    }
+
+    /// Resumes a paused playlist that is moved to another child: what it owed on its resume (to go on,
+    /// or to end, as its child was over or stopped meanwhile) is replaced by that.
+    fn resume_moved(&mut self, group: CueId, at: SampleTime, cx: &mut Ctx) {
+        if let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group) {
+            g.advance = false;
+            g.pending = None;
+        }
+        self.resume_tree(group, at, cx);
     }
 
     /// Whether a playlist loaded to `offset` samples into its action is at or past its nominal
@@ -745,7 +954,7 @@ impl CueEngine {
         // Only at a join, so only with a crossfade: a shuffled one's order is copied with it.
         let stays = match step {
             Step::Join(_) => state.clone(),
-            Step::ByHand | Step::Over => None,
+            Step::ByHand | Step::Told(_) | Step::Over => None,
         };
         // A pass began in this call: ending it again means a whole pass in which nothing started.
         let mut wrapped = false;
@@ -807,6 +1016,9 @@ impl CueEngine {
                     continue;
                 }
             };
+            if matches!(step, Step::Told(told) if told != child) {
+                break;
+            }
             let Some(p) = state.as_mut() else {
                 break;
             };
@@ -984,11 +1196,7 @@ impl CueEngine {
                 return;
             }
             if paused {
-                // Whatever the paused playlist owed is replaced by the move asked for here.
-                if let Some(Run { group: Some(g), .. }) = e.slots.run_mut(&group) {
-                    g.advance = false;
-                }
-                e.resume_tree(group, at, cx);
+                e.resume_moved(group, at, cx);
             }
             e.playlist_next(group, at, Step::ByHand, cx);
             if !e.any_busy_child(group) {

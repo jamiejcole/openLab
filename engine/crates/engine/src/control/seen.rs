@@ -12,6 +12,9 @@ use openlab_core::{CueId, CueListId, Editor, HeadSeen, SampleTime};
 
 use super::DocCx;
 
+/// What the sender of a playlist's new cue is told when nothing comes of it.
+const CHILD_LEFT: &str = "the playlist or the cue is in no state for it: nothing was started";
+
 /// What somebody's last request that had to do with a playhead did to it.
 #[derive(Clone, Copy, Debug)]
 enum Own {
@@ -86,6 +89,12 @@ impl DocCx<'_> {
                 }
                 go?
             }
+            // With work still to do first, the cue engine judges it in its turn, and warns.
+            TransportAction::PlaylistGo { cue, child }
+                if !self.doc.model.engine().is_due(now) && !self.takes_child(cue, child) =>
+            {
+                return Err(ErrorBody::new(ErrorCode::CommandRefused, CHILD_LEFT));
+            }
             action => action,
         };
         self.transport(action, now);
@@ -97,6 +106,11 @@ impl DocCx<'_> {
             });
         }
         Ok(())
+    }
+
+    fn takes_child(&self, group: CueId, child: CueId) -> bool {
+        let model = &self.doc.model;
+        model.engine().takes_child(model.ws(), group, child)
     }
 
     /// A cue hotkey pressed at the show computer was carried out since change `mark`.

@@ -319,6 +319,13 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             TransportAction::PlaylistPrevious { cue: c },
         ),
         (
+            "playlist_go",
+            TransportAction::PlaylistGo {
+                cue: c,
+                child: cue_id(11),
+            },
+        ),
+        (
             "playhead_next_sequence",
             TransportAction::PlayheadNextSequence { list: list() },
         ),
@@ -4013,12 +4020,13 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::RevertFade { .. }
             | TransportAction::PlaylistNext { .. }
             | TransportAction::PlaylistPrevious { .. }
+            | TransportAction::PlaylistGo { .. }
             | TransportAction::Preview { .. }
             | TransportAction::StopPreview { .. }
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 33);
+    assert_eq!(all_actions().len(), 34);
     assert_eq!(all_requests().len(), 79);
 }
 
@@ -8887,6 +8895,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("transport revert_fade", Run),
         ("transport playlist_next", Run),
         ("transport playlist_previous", Run),
+        ("transport playlist_go", Run),
         ("transport trigger_released", Stop),
         ("transport preview", Run),
         ("transport batch", Run),

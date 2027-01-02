@@ -154,6 +154,7 @@ fn kind(input: &Input) -> Kind {
         | Input::Load { .. }
         | Input::Seek { .. }
         | Input::PlaylistSkip { .. }
+        | Input::PlaylistGo { .. }
         | Input::Preview { .. }
         | Input::RevertFade { .. }
         | Input::SetLive { .. }
@@ -683,6 +684,7 @@ impl CueEngine {
             | Input::Load { .. }
             | Input::Seek { .. }
             | Input::PlaylistSkip { .. }
+            | Input::PlaylistGo { .. }
             | Input::Preview { .. }
             | Input::AuditionPreview { .. } => true,
         }

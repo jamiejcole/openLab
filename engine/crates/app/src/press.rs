@@ -464,6 +464,7 @@ pub(crate) fn starts(action: &TransportAction) -> bool {
         | TransportAction::GoSeen { .. }
         | TransportAction::Start { .. }
         | TransportAction::StartList { .. }
+        | TransportAction::PlaylistGo { .. }
         | TransportAction::Preview { .. } => true,
         TransportAction::Batch { actions } => actions.iter().any(starts),
         // A resume, a seek or a key let go finds nothing left to act on.
@@ -505,6 +506,15 @@ mod tests {
 
     fn sent(n: u64) -> Sent {
         (ConnId(n), RequestId(n))
+    }
+
+    /// Setting the cue a playlist is on can start one that does not run; moving one on cannot.
+    #[test]
+    fn a_playlist_told_its_cue_counts_as_a_start() {
+        let (cue, child) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let (cue, child) = (openlab_core::CueId(cue), openlab_core::CueId(child));
+        assert!(starts(&TransportAction::PlaylistGo { cue, child }));
+        assert!(!starts(&TransportAction::PlaylistNext { cue }));
     }
 
     /// A GO and an Esc behind it, answered in either order: the numbers alone say whether the Esc has

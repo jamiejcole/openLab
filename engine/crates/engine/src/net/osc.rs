@@ -33,7 +33,8 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout
 
 use super::hub::{Tap, TapSlot};
 use super::osc_mirror::{
-    Applied, Followed, GoWindows, LatestProgress, Mirror, MirrorShow, Update, UpdateId,
+    Applied, Followed, GoWindows, LatestProgress, Mirror, MirrorShow, PlaylistCurrents, Update,
+    UpdateId,
 };
 use super::own_addresses::OwnAddresses;
 use super::refusals::Refusals;
@@ -180,6 +181,8 @@ pub struct OscConfig {
     pub listeners: Arc<Listeners>,
     /// Until when double-GO protection takes no GO, as the control loop publishes it.
     pub go_windows: Arc<GoWindows>,
+    /// The cue each playlist is on, as the control loop publishes it.
+    pub playlist_currents: Arc<PlaylistCurrents>,
     /// This computer's addresses, which [`OscServer::start`] keeps up to date.
     pub own_addresses: Arc<OwnAddresses>,
     /// The stops of everything so far, those of the listeners noted as they are sent.
@@ -226,6 +229,7 @@ impl Default for OscConfig {
             overrides_off: Arc::default(),
             listeners: Arc::default(),
             go_windows: Arc::default(),
+            playlist_currents: Arc::default(),
             own_addresses: Arc::default(),
             stops: Arc::default(),
             window_ms: Arc::new(AtomicU64::new(
@@ -2004,6 +2008,7 @@ impl Actor {
             progress: self.progress.clone(),
             overrides_off: self.config.overrides_off.clone(),
             go_windows: self.config.go_windows.clone(),
+            playlist_currents: self.config.playlist_currents.clone(),
         });
         let (updates, reset, end) = match &copy.mirror {
             Some(old) => (
@@ -3655,6 +3660,20 @@ impl OscServer {
     /// Whether anyone listens to events, and what was left out for them.
     pub(crate) fn listeners(&self) -> &Listeners {
         &self.config.listeners
+    }
+
+    /// The cue each playlist is on, as the control loop publishes it.
+    pub fn playlist_currents(&self) -> Arc<PlaylistCurrents> {
+        Arc::clone(&self.config.playlist_currents)
+    }
+
+    /// Tells them the cue each playlist of `doc` is on; empty: none, or the doc closed.
+    pub(crate) fn publish_playlist_currents(
+        &self,
+        doc: DocId,
+        current: impl Iterator<Item = (CueId, CueId)>,
+    ) {
+        self.config.playlist_currents.set(doc, current);
     }
 
     /// Tells them how long double-GO protection of `doc` goes on; `None`: it is over.

@@ -4249,6 +4249,36 @@ fn each_message_class_needs_its_right_over_udp_and_tcp() {
     }
 }
 
+/// A playlist's switches are read with View and set with Edit; setting the cue it is on starts a
+/// cue, so it takes Control. Without the right the message is denied and nothing goes on. Apart
+/// from [`classified`], whose many messages fill the reply budget of one stranger.
+#[test]
+fn the_playlist_addresses_take_the_rights_of_what_they_do() {
+    use OscRight::{Control, Edit, View};
+    let cases = vec![
+        (msg("/cue/1/playlist/doLoop", vec![]), View),
+        (msg("/cue/1/playlist/doLoop", vec![OscType::Int(1)]), Edit),
+        (msg("/cue/1/playlist/doShuffle/toggle", vec![]), Edit),
+        (msg("/cue/1/playlistLoop", vec![OscType::Int(1)]), Edit),
+        (msg("/cue/1/playlist/currentCue", vec![]), View),
+        (msg("/cue/1/playlist/currentCueID", vec![]), View),
+        (msg("/cue/1/playlist/currentCue", vec![s("2")]), Control),
+        (msg("/cue/1/playlist/currentCueID", vec![s("2")]), Control),
+    ];
+    for (message, needed) in cases {
+        for given in [
+            OscRights::NONE,
+            rights(true, false, false),
+            rights(false, true, false),
+            rights(false, false, true),
+        ] {
+            let show = Show::with_access(table(given));
+            let may = allowed(&mut quiet_osc(), &show, udp(), &message);
+            assert_eq!(may, given.allows(needed), "{} {given:?}", message.addr);
+        }
+    }
+}
+
 #[test]
 fn a_peer_that_has_not_connected_has_the_no_passcode_rights() {
     // Nothing: everything but /connect, /version and /workspaces is denied.

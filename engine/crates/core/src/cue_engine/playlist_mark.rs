@@ -94,6 +94,52 @@ impl CueEngine {
         self.playlist_marks.get(&group).copied()
     }
 
+    /// The child the Playlist group `group` is on: the one it plays or has paused (in a
+    /// crossfade the one arriving), the one a load put it before, or none while it does not run.
+    /// Of its audition where that is what shows.
+    pub fn current_in_playlist(&self, group: CueId) -> Option<CueId> {
+        match self.awake().filter(|_| self.shows_audition(group)) {
+            // The auditions keep no marks: asked of their runs, which are few.
+            Some(auditions) => auditions.compute_current(group),
+            None => self.playlist_currents.get(&group).copied(),
+        }
+    }
+
+    /// Whether the Playlist group `group` takes `child` as the cue it is on, told so now
+    /// ([`Input::PlaylistGo`](super::Input::PlaylistGo)): it starts, or is the one already.
+    /// Of its audition where that is what shows.
+    pub fn takes_child(&self, ws: &Workspace, group: CueId, child: CueId) -> bool {
+        match self.awake().filter(|_| self.shows_audition(group)) {
+            Some(auditions) => auditions.child_to_play(ws, group, child).is_ok(),
+            None => self.child_to_play(ws, group, child).is_ok(),
+        }
+    }
+
+    /// Every Playlist group that is on a child, with it ([`Self::current_in_playlist`]).
+    pub fn playlist_currents(&self) -> impl Iterator<Item = (CueId, CueId)> + '_ {
+        let auditions = (self.awake().into_iter())
+            .flat_map(|a| a.slots.iter())
+            .map(|s| *s.0);
+        let groups: BTreeSet<CueId> =
+            (self.playlist_currents.keys().copied().chain(auditions)).collect();
+        groups
+            .into_iter()
+            .filter_map(|group| Some((group, self.current_in_playlist(group)?)))
+    }
+
+    /// [`Self::current_in_playlist`] from the group's slot now.
+    fn compute_current(&self, group: CueId) -> Option<CueId> {
+        match self.slots.get(&group)? {
+            Slot::Loaded(_) => self.next_in_playlist(group),
+            Slot::Active(run) => {
+                let (child, seq) = run.group.as_ref()?.playlist.as_ref()?.current?;
+                matches!(self.slots.get(&child), Some(Slot::Active(r)) if r.seq == seq)
+                    .then_some(child)
+            }
+            _ => None,
+        }
+    }
+
     /// Every Playlist group with a next child, in group id order.
     pub fn playlist_marks(&self) -> impl Iterator<Item = (CueId, CueId)> + '_ {
         self.playlist_marks.iter().map(|(g, c)| (*g, *c))
@@ -140,6 +186,7 @@ impl CueEngine {
         look.extend(self.marks_near.playlists.keys());
         self.follow_marks_near(edit.is_some(), cx);
         look.extend(self.marks_near.playlists.keys());
+        look.extend(self.playlist_currents.keys());
         let tree = self.problems.tree();
         // A playlist moved on by its trigger takes no other on that sample (`skip_ends`): what is
         // around it looks again once that has passed.
@@ -188,6 +235,7 @@ impl CueEngine {
             look.extend(tree.ancestors(cue));
         }
         let mut changed = Vec::new();
+        let mut looked = Vec::new();
         for id in look {
             let next = tree
                 .locate(ws, id)
@@ -196,6 +244,7 @@ impl CueEngine {
             if self.playlist_marks.get(&id).copied() != next {
                 changed.push((id, next));
             }
+            looked.push(id);
         }
         for (group, next) in changed {
             match next {
@@ -203,6 +252,13 @@ impl CueEngine {
                 None => self.playlist_marks.remove(&group),
             };
             cx.out.push(Action::PlaylistNextChanged { group, next });
+        }
+        // After the marks: a loaded group is on the child marked.
+        for group in looked {
+            match self.compute_current(group) {
+                Some(child) => self.playlist_currents.insert(group, child),
+                None => self.playlist_currents.remove(&group),
+            };
         }
     }
 

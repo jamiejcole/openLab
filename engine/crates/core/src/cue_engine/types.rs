@@ -216,6 +216,12 @@ pub enum Input {
         cue: CueId,
         back: bool,
     },
+    /// Make `child` the cue the playlist group `cue` is on: it starts at once, also in a playlist
+    /// that does not run.
+    PlaylistGo {
+        cue: CueId,
+        child: CueId,
+    },
     PlayheadNext {
         list: CueListId,
     },

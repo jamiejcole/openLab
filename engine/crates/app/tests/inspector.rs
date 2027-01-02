@@ -6940,6 +6940,35 @@ fn listening(s: &mut Screen) -> std::net::TcpStream {
     console
 }
 
+/// A console ticks a playlist's Loop and Shuffle: the boxes of the open tab show it at once.
+#[test]
+fn a_consoles_loop_and_shuffle_show_in_the_playlists_boxes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    with_cue(&mut s, "Group", "Mode");
+    press(&mut s, Role::RadioButton, "Playlist");
+    press(&mut s, Role::Tab, "Playlist");
+    s.edit(Command::SetOscRights {
+        target: openlab_core::OscRightsTarget::NoPasscode,
+        rights: openlab_core::OscRights::ALL,
+    });
+    let port = s.osc_port();
+    let remote = (std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), port);
+    let id = cue(&s).id.0.to_string().to_uppercase();
+    let boxes = |s: &Screen| {
+        [strings::PLAYLIST_LOOP, strings::PLAYLIST_SHUFFLE].map(|b| ticked(s, Role::CheckBox, b))
+    };
+    assert_eq!(boxes(&s), [false; 2]);
+    for (word, now) in [("doLoop", [true, false]), ("doShuffle", [true, true])] {
+        common::send_osc(&remote, &format!("/cue_id/{id}/playlist/{word}/toggle"));
+        s.until("the box", |s| boxes(s) == now);
+    }
+}
+
 /// Input from this computer is off: a remote's GO here does nothing and is answered so. It turns input on
 /// itself: the footer's red words go at once, and its GO plays.
 #[test]
