@@ -2042,6 +2042,24 @@ final class ScrubFlowTests: XCTestCase {
         await soon { abs((self.store.previews[Self.id(1)]?.elapsed ?? 0) - 30) < 0.4 }
     }
 
+    func testAPressOnARowsDisabledButtonTakesNoHold() async throws {
+        try await open([Self.cue(1, "Rain", Self.audio())])
+        guard case .success = await store.transport(.preview(cue: Self.id(1))) else { return XCTFail("preview") }
+        try await play(5)
+        await soon("the preview has a row that can be moved") {
+            self.side.activeCues == [Self.id(1)] && self.side.scrubSpan(Self.id(1)) != nil
+        }
+        let button = try cell(1).pauseButton
+        XCTAssertFalse(button.isEnabled)
+        let at = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        try send(.leftMouseDown, at)
+        XCTAssertNil(side.scrubHold, "a press on a button is not a press on the row")
+        try send(.leftMouseUp, at)
+        XCTAssertNil(side.scrubHold)
+        XCTAssertNil(try cell(1).lineFraction, "and no line is left at the pressed place")
+        XCTAssertEqual(told, [])
+    }
+
     func testFlow11ItWorksInShowModeAndIsNoEdit() async throws {
         try await open([Self.cue(1, "Rain", Self.audio())])
         let before = (store.revision, store.document?.dirty, store.document?.canUndo, store.document?.undoName)

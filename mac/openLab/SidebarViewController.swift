@@ -200,6 +200,10 @@ final class ActiveCueCell: NSTableCellView {
     override func mouseDown(with event: NSEvent) {
         // A Control-click asks for a menu; it moves nothing.
         guard !event.modifierFlags.contains(.control) else { return }
+        // A disabled button passes its press up to the row; it takes no hold either.
+        let at = convert(event.locationInWindow, from: nil)
+        guard ![pauseButton, panicButton].contains(where: { $0.convert($0.bounds, to: self).contains(at) })
+        else { return }
         scrubber?.scrubPress(self, with: event)
     }
 }

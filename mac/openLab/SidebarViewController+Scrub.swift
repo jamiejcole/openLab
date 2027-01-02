@@ -24,6 +24,15 @@ final class ActiveCueScrollView: NSScrollView {
         return hit is ActiveCueCell ? self : hit
     }
 
+    /// VoiceOver and UI automation still find the row under a point, not this view.
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        if let window, let superview {
+            let at = superview.convert(window.convertPoint(fromScreen: point), from: nil)
+            if let cell = super.hitTest(at) as? ActiveCueCell { return cell.accessibilityHitTest(point) ?? cell }
+        }
+        return super.accessibilityHitTest(point)
+    }
+
     override func mouseDown(with event: NSEvent) {
         let at = superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
         (super.hitTest(at) as? ActiveCueCell)?.mouseDown(with: event)
