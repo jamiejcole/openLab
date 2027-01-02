@@ -28,8 +28,8 @@ use openlab_core::stage_link::{
 };
 use openlab_core::{
     AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue,
-    CueKind, CueProperty, CueState, DeviceInfo, PatchMapping, PictureLook, Stage, StageId,
-    Workspace, WorkspaceSetting,
+    CueKind, CueProperty, CueState, DeviceInfo, PatchMapping, PictureLook, PlayCount, ScrubOf,
+    Stage, StageId, Workspace, WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{Control, ControlConfig, DocSource, Inbox, reply_channel};
@@ -878,6 +878,105 @@ fn an_auditioning_picture_stays_where_it_is() {
     rig.audition_in_window(2);
     assert_eq!(rig.trial.loads().last().unwrap().1, stage_b());
     assert_eq!(rig.trial.windows(), ["Back"]);
+}
+
+/// The line of a movie's or a still's row let go at another time: the picture goes on there with its
+/// sound, a paused one shows that frame, a loop stays in its pass, and it ends when the rest is over.
+#[test]
+fn a_dragged_picture_goes_on_from_the_point_in_the_show_and_auditioning() {
+    for audition in [false, true] {
+        let still = video_cue(2, &file("png", b"still"), json!([]));
+        let mut cues = vec![film(1), still, film(3)];
+        for c in &mut cues {
+            c.continue_mode = ContinueMode::AutoFollow;
+            let CueKind::Video {
+                duration, timing, ..
+            } = &mut c.kind
+            else {
+                panic!("another kind")
+            };
+            match c.id {
+                one if one == id(2) => *duration = Some(1.0),
+                one if one == id(3) => timing.last_slice_play_count = PlayCount::Endless,
+                _ => {}
+            }
+        }
+        cues.insert(2, cue(9, CueKind::Memo));
+        cues.insert(1, cue(8, CueKind::Memo));
+        let mut rig = Rig::window(cues);
+        let on = |rig: &mut Rig, n| {
+            let cue = id(n);
+            rig.act(TransportAction::Start { cue, audition });
+            rig.s.run(1600);
+            rig.written();
+        };
+        let drag = |rig: &mut Rig, n, to, of| {
+            let at = rig.s.now();
+            rig.act(TransportAction::Scrub { cue: id(n), to, of });
+            rig.s.run(400);
+            rig.written();
+            at
+        };
+        // Where the picture last played from, and the sample it did so on.
+        let plays = |rig: &Rig| {
+            let host = if audition { &rig.trial } else { &rig.show };
+            let last = host.sent().into_iter().rev().find_map(|m| match m {
+                ToStage::Play {
+                    at, offset, action, ..
+                } => Some((at, offset, action)),
+                _ => None,
+            });
+            last.unwrap()
+        };
+        let runs = |rig: &Rig, n| match audition {
+            true => rig.auditioning(n),
+            false => rig.state(n) == CueState::Running,
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+        on(&mut rig, 1);
+        let at = drag(&mut rig, 1, 0.7, ScrubOf::Action);
+        let (from, offset, _) = plays(&rig);
+        assert!(near(offset, 0.7) && from - at < 400, "{offset} {from} {at}");
+        rig.act(TransportAction::Pause { cue: id(1) });
+        rig.s.run(400);
+        drag(&mut rig, 1, 0.3, ScrubOf::Action);
+        let host = if audition { &rig.trial } else { &rig.show };
+        let held = host.sent().into_iter().rev().find_map(|m| match m {
+            ToStage::Pause { offset, .. } => Some(offset),
+            _ => None,
+        });
+        assert!(near(held.unwrap(), 0.3), "{held:?}");
+        let resumed = rig.s.now();
+        rig.act(TransportAction::Resume { cue: id(1) });
+        rig.s.run(400);
+        rig.written();
+        assert!(near(plays(&rig).1, 0.3));
+        let sound = rig.s.channel(if audition { PHONES } else { HOUSE });
+        assert!(sound[resumed as usize + 200..].iter().any(|v| *v != 0.0));
+        rig.s.run(4400);
+        assert!(runs(&rig, 1), "{audition}");
+        rig.s.run(1200);
+        assert!(!runs(&rig, 1), "{audition}: 0.7 s were left");
+        // A still has no frames: its time alone is moved.
+        on(&mut rig, 2);
+        drag(&mut rig, 2, 0.8, ScrubOf::Action);
+        assert!(near(plays(&rig).2, 0.8));
+        rig.s.run(800);
+        assert!(runs(&rig, 2));
+        rig.s.run(1200);
+        assert!(!runs(&rig, 2), "{audition}: 0.2 s were left");
+        // In its second pass of a second.
+        on(&mut rig, 3);
+        rig.s.run(8000);
+        for to in [0.6, 0.1] {
+            drag(&mut rig, 3, to, ScrubOf::Pass);
+            assert!(near(plays(&rig).1, to), "{:?} {to}", plays(&rig));
+        }
+        drag(&mut rig, 3, 1.0, ScrubOf::Pass);
+        assert!(near(plays(&rig).1, 0.0), "{:?}", plays(&rig));
+        rig.s.run(16_000);
+        assert!(runs(&rig, 3));
+    }
 }
 
 /// Panic fades and Stop All cuts the pictures of auditions with the show's, on the same sample; a

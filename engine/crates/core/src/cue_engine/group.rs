@@ -712,19 +712,13 @@ impl CueEngine {
             return Aim::default();
         }
         match mode {
-            GroupMode::Playlist { loop_, shuffle } => {
+            GroupMode::Playlist { shuffle, .. } => {
                 let order = match (*shuffle, old.order.is_empty()) {
                     (false, _) => Vec::new(),
                     (true, false) => old.order,
                     (true, true) => self.shuffled(children),
                 };
-                let overlap = self.crossfade_of(cx.ws, group).map(|s| s.frames);
-                let child = self.child_at(children, (*loop_, overlap), &order, offset, cx);
-                Aim {
-                    order,
-                    child,
-                    ..Aim::default()
-                }
+                self.aim_in_pass(group, order, offset, cx)
             }
             GroupMode::StartRandom => {
                 let kept = (old.child.map(|a| a.cue))
@@ -748,10 +742,36 @@ impl CueEngine {
         }
     }
 
+    /// Where a playlist whose pass has the order `order` (empty: as its children stand) is `offset`
+    /// samples into its action.
+    pub(super) fn aim_in_pass(
+        &self,
+        group: CueId,
+        order: Vec<CueId>,
+        offset: SampleTime,
+        cx: &Ctx,
+    ) -> Aim {
+        let Some(CueKind::Group {
+            mode: GroupMode::Playlist { loop_, .. },
+            children,
+            ..
+        }) = self.cue_in(cx.ws, group).map(|g| &g.kind)
+        else {
+            return Aim::default();
+        };
+        let overlap = self.crossfade_of(cx.ws, group).map(|s| s.frames);
+        let child = self.child_at(children, (*loop_, overlap), &order, offset, cx);
+        Aim {
+            order,
+            child,
+            ..Aim::default()
+        }
+    }
+
     /// The child to load for `aim`, with its time, or none if it would play nothing. The other
     /// children an earlier load left part way in are unloaded, or they would start there when their
     /// turn comes.
-    fn clear_for_aim(
+    pub(super) fn clear_for_aim(
         &mut self,
         group: CueId,
         aim: &Aim,
@@ -881,7 +901,7 @@ impl CueEngine {
 
     /// Loads what a group stands at now. Nobody asked for this load, so it says nothing of a child
     /// it leaves alone (one that plays already, or is broken).
-    fn load_aimed(&mut self, child: CueId, time: f64, route: Route, cx: &mut Ctx) {
+    pub(super) fn load_aimed(&mut self, child: CueId, time: f64, route: Route, cx: &mut Ctx) {
         let said = cx.out.len();
         self.load_tree(child, time, true, route, cx);
         let loaded = cx.out.split_off(said);

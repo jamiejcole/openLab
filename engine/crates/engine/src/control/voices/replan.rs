@@ -29,6 +29,21 @@ pub(super) struct Here {
     stop: bool,
 }
 
+impl Here {
+    pub(super) fn file(&self) -> u64 {
+        self.file
+    }
+
+    pub(super) fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// Passes of its slice after the one under way; `None`: for ever.
+    pub(super) fn left(&self) -> Option<u64> {
+        self.left
+    }
+}
+
 /// Where a voice was paused: the point, and the plan it played then (device frames at `rate`).
 /// Its cue's end moved behind the point leaves nothing of the table, and a count lowered below
 /// the passes played forgets them, so an edit undone while paused could not be followed from

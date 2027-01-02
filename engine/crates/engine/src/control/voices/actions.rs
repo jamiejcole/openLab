@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use openlab_core::Medium;
+use openlab_core::{Medium, SeekOf};
 
 use super::*;
 
@@ -35,7 +35,15 @@ impl Voices {
                 from,
                 at,
                 position,
-            } => self.seek(cue, run, from, at, SeekTo::File(position), None, env, fx),
+                of,
+            } => match of {
+                SeekOf::File => {
+                    self.seek(cue, run, from, at, SeekTo::File(position), None, env, fx);
+                }
+                SeekOf::Action | SeekOf::Pass => {
+                    self.scrub(cue, (run, from), (at, position, of), env, fx);
+                }
+            },
             Action::RelocateVoice {
                 cue,
                 run,

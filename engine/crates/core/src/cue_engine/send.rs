@@ -124,6 +124,25 @@ impl NetRun {
         Some(run)
     }
 
+    /// The action is moved to `to` samples in: the next message is the one of that point, sent at
+    /// once whatever was last.
+    pub fn go_to(&mut self, to: SampleTime) {
+        let k = u128::from(to) * u128::from(self.fps) / u128::from(self.rate);
+        let mut k = u64::try_from(k).unwrap_or(u64::MAX).min(self.last);
+        // Rounding may put its sample just past the point.
+        if k > 0 && self.offset(k) > to {
+            k -= 1;
+        }
+        self.frame = if to >= self.length && !self.looped {
+            self.last
+        } else {
+            k
+        };
+        if let Payload::Midi { sent, .. } = &mut self.payload {
+            *sent = None;
+        }
+    }
+
     /// Samples into the action message `k` goes out on: `k / fps` seconds, rounded to the
     /// nearest sample, the last on the action's end.
     fn offset(&self, k: u64) -> SampleTime {

@@ -413,6 +413,7 @@ fn transport_class(action: &TransportAction) -> GuestClass {
         | TransportAction::Resume { .. }
         | TransportAction::Load { .. }
         | TransportAction::Seek { .. }
+        | TransportAction::Scrub { .. }
         | TransportAction::PlaylistNext { .. }
         | TransportAction::PlaylistPrevious { .. }
         | TransportAction::PlaylistGo { .. }

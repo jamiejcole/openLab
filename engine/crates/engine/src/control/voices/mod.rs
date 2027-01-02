@@ -294,7 +294,7 @@ pub struct VoiceRec {
     /// voice it moves from is, so it shows that voice's elapsed time (`shown`, set when it is
     /// made) and starts on its planned sample, not before it is in the commit window.
     relocated: bool,
-    /// The table a move to another device plays ([`move_plan`]), or a Video cue's seek
+    /// The table a move to another device plays ([`move_plan`]), a scrub or a Video cue's seek
     /// ([`SeekTo::Plan`]), at the rate it is in, instead of one planned from `offset` or `file`.
     rest: Option<(Vec<Slice>, u32)>,
     /// A move to another device whose stream is late is planned again until this sample, then
@@ -487,7 +487,8 @@ pub enum SeekTo {
     /// A frame of the file at the master rate (an Audio cue's seek): its slices are planned from
     /// there.
     File(u64),
-    /// A Video cue's seek: `table` (at `rate`) is the rest of its picture's plan from the point,
+    /// A time of the action ([`Voices::scrub`]), or a Video cue's seek: `table` (at `rate`) is the
+    /// rest of the plan (its picture's) from the point,
     /// `offset` frames into its action, so picture and sound go on in one plan; `paused` while
     /// its picture is held there (the moved voice waits for the resume, even with no voice
     /// left to move). `planned`: what that plan is planned from now, when its cue's slices or
@@ -1130,6 +1131,7 @@ mod queries;
 mod rate;
 pub(in crate::control) use rate::{Wish, respeed};
 mod replan;
+mod scrub;
 
 pub(super) use chains::{
     ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,

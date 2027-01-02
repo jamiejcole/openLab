@@ -111,7 +111,8 @@ pub const HOLD_BEFORE_END: f64 = 1e-6;
 pub struct PlanPoint {
     /// Seconds into the file.
     pub position: f64,
-    /// Seconds until the pass under way ends (0 once the plan has ended).
+    /// Seconds since the pass under way began, and until it ends (0 once the plan has ended).
+    pub into: f64,
     pub left: f64,
     /// Seconds of the file the position moves on by each second.
     pub speed: f64,
@@ -154,6 +155,7 @@ pub fn plan_point(plan: &[PlanPass], elapsed: f64) -> Option<PlanPoint> {
             };
             return Some(PlanPoint {
                 position: pass.from + (within * pass.speed).min(pass.length),
+                into: within,
                 left: lasts - within,
                 speed: pass.speed,
                 next,
@@ -168,6 +170,7 @@ pub fn plan_point(plan: &[PlanPass], elapsed: f64) -> Option<PlanPoint> {
     }
     Some(PlanPoint {
         position: (last.end() - HOLD_BEFORE_END).max(last.from),
+        into: last.lasts(),
         left: 0.0,
         speed: last.speed,
         next: None,

@@ -24,6 +24,14 @@ struct Command: Hashable, Sendable, Codable {
     func encode(to encoder: Encoder) throws { try json.encode(to: encoder) }
 }
 
+/// What the seconds of a `scrub` count: into the cue's action, into the pass under way of a loop that
+/// does not end, or into its post-wait.
+enum ScrubOf: String, Hashable, Sendable, Codable {
+    case action
+    case pass
+    case postWait = "post_wait"
+}
+
 enum TransportAction: Hashable, Sendable, Codable {
     /// `audition` (here, and in `goFrom`, `start` and `preview`): on the workspace's audition outputs,
     /// beside the show (PB-09).
@@ -49,6 +57,9 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// Moves an Audio cue to `position` seconds into its media file (a click in its waveform): an idle
     /// or loaded cue loads there, a playing or previewing one jumps there, a paused one moves there.
     case seek(cue: ModelID, position: Double)
+    /// Moves a cue that runs to `to` seconds of what its row counts (the line of its row let go there).
+    /// One that does not run, or counts no such time, is left as it is.
+    case scrub(cue: ModelID, to: Double, of: ScrubOf)
     case reset(cue: ModelID)
     /// Revert Fade Action: the levels a Fade cue's last run changed go back, except those changed since.
     case revertFade(cue: ModelID)
@@ -108,7 +119,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .panic, .panicOver, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber,
             .playheadNext, .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop,
             .pause, .resume,
-            .load, .seek, .reset, .revertFade, .triggerReleased, .playlistNext,
+            .load, .seek, .scrub, .reset, .revertFade, .triggerReleased, .playlistNext,
             .playlistPrevious, .listTriggerReleased, .stopPreview, .stopAll,
             .hardStopAll, .panicCue:
             return false
@@ -142,6 +153,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .resume(let c): return ("resume", [("cue", c)])
         case .load(let c, let at): return ("load", [("cue", c), ("at", at)])
         case .seek(let c, let p): return ("seek", [("cue", c), ("position", p)])
+        case .scrub(let c, let to, let of): return ("scrub", [("cue", c), ("to", to), ("of", of)])
         case .reset(let c): return ("reset", [("cue", c)])
         case .revertFade(let c): return ("revert_fade", [("cue", c)])
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
@@ -193,6 +205,10 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "resume": self = .resume(cue: try cue())
         case "load": self = .load(cue: try cue(), at: try c.decode(Double.self, forKey: "at"))
         case "seek": self = .seek(cue: try cue(), position: try c.decode(Double.self, forKey: "position"))
+        case "scrub":
+            self = .scrub(
+                cue: try cue(), to: try c.decode(Double.self, forKey: "to"),
+                of: try c.decode(ScrubOf.self, forKey: "of"))
         case "reset": self = .reset(cue: try cue())
         case "revert_fade": self = .revertFade(cue: try cue())
         case "trigger_released": self = .triggerReleased(cue: try cue())

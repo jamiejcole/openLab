@@ -12,10 +12,10 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, RuntimeChange, ServerMessage, TransportAction, WireBrokenReason, WireCueState,
-    WireWarning,
+    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, TransportAction,
+    WireBrokenReason, WireCueState, WireWarning,
 };
-use openlab_core::{ContinueMode, CueKind, CueState, FadeCurve, FadeSpec};
+use openlab_core::{ContinueMode, CueKind, CueState, FadeCurve, FadeSpec, GroupMode, ScrubOf};
 use openlab_engine::control::offline::OfflineShow;
 
 /// The crossfade a move plays (10 ms at 8 kHz).
@@ -1215,4 +1215,452 @@ fn a_hard_stop_cuts_the_fade_of_a_cue_panicked_during_a_click() {
         );
         assert!(s.control().is_idle());
     }
+}
+
+// Scrub: a cue moved by time, as the line of its row among the active cues is let go.
+
+fn scrub_of(s: &mut OfflineShow, n: u128, to: f64, of: ScrubOf) -> Vec<ServerMessage> {
+    let replies = s.transport(TransportAction::Scrub { cue: id(n), to, of });
+    let refused = |m: &ServerMessage| {
+        let outcome = match m {
+            ServerMessage::Result { outcome, .. } => outcome,
+            _ => return false,
+        };
+        matches!(outcome, Outcome::Error(_))
+    };
+    assert!(!replies.iter().any(refused), "{replies:?}");
+    s.take_outbound()
+}
+
+fn scrub(s: &mut OfflineShow, n: u128, frames: u64) -> Vec<ServerMessage> {
+    scrub_of(s, n, secs(frames), ScrubOf::Action)
+}
+
+/// What the cue's row last counted, in frames: elapsed and left.
+fn row(s: &mut OfflineShow, n: u128) -> (u64, Option<u64>) {
+    s.take_outbound();
+    s.run(2000);
+    let frames = |seconds: f64| (seconds * 8000.0).round() as u64;
+    (s.take_outbound().into_iter().rev())
+        .find_map(|m| match m {
+            ServerMessage::Progress { items, .. } => items.into_iter().find(|i| i.cue == id(n)),
+            _ => None,
+        })
+        .map(|i| (frames(i.elapsed), i.remaining.map(frames)))
+        .unwrap()
+}
+
+fn ran(msgs: &[ServerMessage], n: u128) -> usize {
+    let started = |s: &WireCueState| *s == WireCueState::Running;
+    states_of(msgs, n).into_iter().filter(started).count()
+}
+
+fn act(s: &mut OfflineShow, action: TransportAction) {
+    s.transport(action);
+}
+
+#[test]
+fn a_dragged_sound_goes_on_from_where_it_is_let_go_without_a_click() {
+    let path = wav(&ramp(8000));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    let at = start(&mut s, 1) as usize;
+    s.run(1600);
+    s.take_outbound();
+    for (to, from) in [(6000u64, 0.0), (2000, 6000.0)] {
+        let begins = s.now() as usize;
+        let quiet = scrub(&mut s, 1, to);
+        assert!(states_of(&quiet, 1).is_empty());
+        s.run(800);
+        let ch = s.channel(0);
+        let swap = jump(&ch, begins);
+        assert!(swap <= begins + 3 * BLOCK as usize);
+        plays_from(&ch, swap + XFADE, swap + 400, to as f64 + XFADE as f64);
+        let leap = (from - to as f32 + 2000.0).abs().max(6000.0) / 1_048_576.0;
+        assert!(largest_step(&ch, at, swap + 400) < 2.0 * leap / XFADE as f32);
+    }
+    // Before its start is its start.
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 0);
+    s.run(800);
+    let ch = s.channel(0);
+    let swap = jump(&ch, begins);
+    plays_from(&ch, swap + XFADE, swap + 400, XFADE as f64);
+    // The row counts from there, to the same length.
+    let (elapsed, left) = row(&mut s, 1);
+    assert_eq!(elapsed + left.unwrap(), 8000);
+}
+
+#[test]
+fn a_paused_sound_dragged_stays_paused_and_resumes_from_there() {
+    let path = wav(&ramp(8000));
+    let mut first = audio(1, &path, 0);
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut s = show(workspace(vec![first, audio(2, &path, 1)]));
+    start(&mut s, 1);
+    s.run(800);
+    act(&mut s, TransportAction::Pause { cue: id(1) });
+    s.run(400);
+    scrub(&mut s, 1, 4000);
+    let quiet = s.now() as usize;
+    assert_eq!(row(&mut s, 1), (4000, Some(4000)));
+    assert_eq!(state(&s, 1), CueState::Paused);
+    assert!(s.channel(0)[quiet..].iter().all(|v| *v == 0.0));
+    let resumed = s.now() as usize;
+    act(&mut s, TransportAction::Resume { cue: id(1) });
+    s.run(800);
+    let ch = s.channel(0);
+    plays_from(&ch, resumed + XFADE, resumed + 700, 4000.0 + XFADE as f64);
+    // At its end, and past it: it stays there, and ends and follows on its resume.
+    act(&mut s, TransportAction::Pause { cue: id(1) });
+    s.run(400);
+    scrub(&mut s, 1, 9000);
+    assert_eq!(row(&mut s, 1), (8000, Some(0)));
+    assert_eq!(
+        (state(&s, 1), state(&s, 2)),
+        (CueState::Paused, CueState::Idle)
+    );
+    act(&mut s, TransportAction::Resume { cue: id(1) });
+    s.run(800);
+    assert_eq!(
+        (state(&s, 1), state(&s, 2)),
+        (CueState::Idle, CueState::Running)
+    );
+}
+
+#[test]
+fn an_auto_follow_comes_once_at_the_moved_end_and_a_fired_auto_continue_stays() {
+    let path = wav(&ramp(8000));
+    let tone = wav(&dc(400, 0.5));
+    for (to, left) in [(7000, 1000), (3000, 5000), (8000, 0), (99_000, 0)] {
+        let mut first = audio(1, &path, 0);
+        first.continue_mode = ContinueMode::AutoFollow;
+        let mut s = show(workspace(vec![first, audio(2, &tone, 1)]));
+        start(&mut s, 1);
+        s.run(1600);
+        s.take_outbound();
+        let begins = s.now() as usize;
+        let mut msgs = scrub(&mut s, 1, to);
+        s.run(12_000);
+        msgs.extend(s.take_outbound());
+        let followed = first_nonzero(&s.channel(1)).unwrap();
+        let swapped = followed.saturating_sub(left);
+        assert!(
+            (begins..begins + 3 * BLOCK as usize).contains(&swapped),
+            "{to}: {followed} {begins}"
+        );
+        assert_eq!(ran(&msgs, 2), 1, "{to}");
+        assert_eq!(state(&s, 1), CueState::Idle);
+    }
+    let mut first = audio(1, &path, 0);
+    first.continue_mode = ContinueMode::AutoContinue;
+    let mut s = show(workspace(vec![first, audio(2, &path, 1)]));
+    start(&mut s, 1);
+    s.run(1600);
+    s.take_outbound();
+    let mut msgs = scrub(&mut s, 1, 400);
+    s.run(1600);
+    msgs.extend(s.take_outbound());
+    assert!(states_of(&msgs, 2).is_empty());
+    plays_from(
+        &s.channel(1),
+        1000,
+        3000,
+        1000.0 - first_nonzero(&s.channel(1)).unwrap() as f64,
+    );
+}
+
+#[test]
+fn a_drag_in_an_endless_loop_stays_in_its_pass_and_the_loop_goes_on() {
+    // 0..800 once, 800..2400 until devamped, then 2400..3200.
+    let path = wav(&ramp(3200));
+    let looped = with_slices(audio(1, &path, 0), &[(secs(800), 1), (secs(2400), 0)], 1);
+    let mut s = show(workspace(vec![looped]));
+    start(&mut s, 1);
+    s.run(3000);
+    for to in [1200u64, 400, 1600] {
+        let begins = s.now() as usize;
+        scrub_of(&mut s, 1, secs(to), ScrubOf::Pass);
+        s.run(4000);
+        let ch = s.channel(0);
+        // The last pass heard ends where the loop does, and the next starts at its top.
+        let heard: Vec<f64> = (begins + 400..begins + 3600)
+            .map(|i| frame(ch[i]).unwrap())
+            .collect();
+        assert!(heard.iter().all(|f| (799.9..2400.1).contains(f)), "{to}");
+        let top = (heard.iter())
+            .position(|f| (f - 800.0).abs() < 0.01)
+            .unwrap()
+            + begins
+            + 400;
+        plays_from(&ch, top, top + 1600, 800.0);
+        let came = (1600 - to as usize) % 1600 + begins;
+        let late = (top - came) % 1600;
+        assert!(late <= 3 * BLOCK as usize, "{to}: {late}");
+    }
+    assert_eq!(state(&s, 1), CueState::Running);
+    assert_eq!(row(&mut s, 1).1, None);
+    // What counts the action has no length to go by.
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 0);
+    s.run(800);
+    assert!(
+        s.channel(0)[begins..]
+            .iter()
+            .all(|v| frame(*v).unwrap() > 799.0)
+    );
+}
+
+#[test]
+fn a_loop_counted_out_is_dragged_over_its_whole_length_and_a_faster_sound_over_its_own() {
+    let path = wav(&ramp(1600));
+    let mut s = show(workspace(vec![with_slices(audio(1, &path, 0), &[], 3)]));
+    start(&mut s, 1);
+    s.run(400);
+    // Into the third pass, and back into the second.
+    for (to, left) in [(4000u64, 800usize), (2000, 2800)] {
+        let begins = s.now() as usize;
+        scrub(&mut s, 1, to);
+        s.run(400);
+        let ch = s.channel(0);
+        let heard = frame(ch[begins + 300]).unwrap();
+        let want = (to % 1600) as f64 + 300.0;
+        assert!(
+            (want - 3.0 * BLOCK as f64..=want).contains(&heard),
+            "{to}: {heard}"
+        );
+        if to == 2000 {
+            s.run(6000);
+            let end = last_nonzero(&s.channel(0)).unwrap();
+            assert!((left..left + 3 * BLOCK as usize).contains(&(end + 1 - begins)));
+        }
+    }
+    assert_eq!(state(&s, 1), CueState::Idle);
+    let mut fast = audio(1, &wav(&ramp(8000)), 0);
+    if let CueKind::Audio { rate, .. } = &mut fast.kind {
+        *rate = 2.0;
+    }
+    let mut s = show(workspace(vec![fast]));
+    start(&mut s, 1);
+    s.run(400);
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 3000);
+    s.run(400);
+    let heard = frame(s.channel(0)[begins + 300]).unwrap();
+    assert!(
+        (6000.0 + 600.0 - 6.0 * BLOCK as f64..=6610.0).contains(&heard),
+        "{heard}"
+    );
+    s.run(1600);
+    let end = last_nonzero(&s.channel(0)).unwrap();
+    assert!((end - begins).abs_diff(1000) <= 3 * BLOCK as usize);
+}
+
+#[test]
+fn a_dragged_wait_follows_at_its_end_and_a_post_wait_is_dragged_by_itself() {
+    let tone = wav(&dc(8000, 0.5));
+    let mut first = cue(1, CueKind::Wait { duration: 1.0 });
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut s = show(workspace(vec![first, audio(2, &tone, 0)]));
+    start(&mut s, 1);
+    s.run(800);
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 7200);
+    s.run(1600);
+    let followed = first_nonzero(&s.channel(0)).unwrap();
+    assert!((followed - begins).abs_diff(800) <= 2 * BLOCK as usize);
+    let mut first = cue(1, CueKind::Memo);
+    (first.continue_mode, first.post_wait) = (ContinueMode::AutoContinue, 1.0);
+    let mut s = show(workspace(vec![first, audio(2, &tone, 0)]));
+    start(&mut s, 1);
+    s.run(800);
+    let begins = s.now() as usize;
+    scrub_of(&mut s, 1, 0.9, ScrubOf::PostWait);
+    s.run(1600);
+    let followed = first_nonzero(&s.channel(0)).unwrap();
+    assert!((followed - begins).abs_diff(800) <= 2 * BLOCK as usize);
+}
+
+#[test]
+fn a_dragged_fade_puts_its_target_at_the_level_of_the_point_and_arrives_on_time() {
+    let tone = wav(&dc(40_000, 0.5));
+    let mut s = show(workspace(vec![audio(1, &tone, 0), fade_and_stop(1.0)]));
+    start(&mut s, 1);
+    s.run(400);
+    start(&mut s, 2);
+    s.run(800);
+    let mut ends = 0;
+    for (to, back) in [(6000u64, false), (2000, true)] {
+        let begins = s.now() as usize;
+        let was = *s.channel(0).last().unwrap();
+        scrub(&mut s, 2, to);
+        s.run(400);
+        let ch = s.channel(0);
+        assert_eq!(ch[begins + 200] > was, back, "{to}");
+        ends = begins + 8000 - to as usize;
+    }
+    s.run(8000);
+    let end = last_nonzero(&s.channel(0)).unwrap();
+    assert!(end.abs_diff(ends) <= 3 * BLOCK as usize, "{end} {ends}");
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+fn group(n: u128, mode: GroupMode, children: Vec<openlab_core::Cue>) -> openlab_core::Cue {
+    let crossfade = Default::default();
+    cue(
+        n,
+        CueKind::Group {
+            crossfade,
+            mode,
+            children,
+        },
+    )
+}
+
+#[test]
+fn a_dragged_timeline_or_playlist_has_its_children_where_they_are_by_then() {
+    let path = wav(&ramp(8000));
+    let mut later = audio(12, &path, 1);
+    later.pre_wait = 0.5;
+    let timeline = group(1, GroupMode::Timeline, vec![audio(11, &path, 0), later]);
+    let mut s = show(workspace(vec![timeline]));
+    start(&mut s, 1);
+    s.run(800);
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 6000);
+    s.run(800);
+    for (ch, from) in [(0, 6000.0), (1, 2000.0)] {
+        let heard = frame(s.channel(ch)[begins + 600]).unwrap();
+        let want = from + 600.0;
+        assert!(
+            (want - 3.0 * BLOCK as f64..=want).contains(&heard),
+            "{ch}: {heard}"
+        );
+    }
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 2000);
+    s.run(3000);
+    // Not started yet there, it starts when it is due.
+    let second = s.channel(1);
+    assert!(
+        second[begins + 200..begins + 1900]
+            .iter()
+            .all(|v| *v == 0.0)
+    );
+    let heard = first_nonzero(&second[begins + 200..]).unwrap() + 200;
+    assert!(heard.abs_diff(2000) <= 2 * BLOCK as usize, "{heard}");
+    let looped = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    let children = vec![audio(11, &path, 0), audio(12, &path, 1)];
+    let mut s = show(workspace(vec![group(1, looped, children)]));
+    start(&mut s, 1);
+    s.run(800);
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 12_000);
+    s.run(800);
+    assert_eq!(
+        (state(&s, 11), state(&s, 12)),
+        (CueState::Idle, CueState::Running)
+    );
+    let heard = frame(s.channel(1)[begins + 600]).unwrap();
+    assert!(
+        (4600.0 - 3.0 * BLOCK as f64..=4600.0).contains(&heard),
+        "{heard}"
+    );
+}
+
+#[test]
+fn letting_go_of_a_cue_that_ended_or_has_no_time_changes_nothing() {
+    let path = wav(&ramp(1600));
+    let mut waits = audio(2, &path, 0);
+    waits.pre_wait = 5.0;
+    let mut s = show(workspace(vec![audio(1, &path, 0), waits]));
+    start(&mut s, 1);
+    s.run(4000);
+    start(&mut s, 2);
+    s.run(400);
+    s.take_outbound();
+    for n in [1, 2, 77] {
+        for of in [ScrubOf::Action, ScrubOf::Pass, ScrubOf::PostWait] {
+            let msgs = scrub_of(&mut s, n, 0.1, of);
+            assert!(states_of(&msgs, n).is_empty() && warnings(&msgs).is_empty());
+        }
+    }
+    s.run(4000);
+    assert_eq!(
+        (state(&s, 1), state(&s, 2)),
+        (CueState::Idle, CueState::PreWaiting)
+    );
+}
+
+#[test]
+fn a_dragged_preview_moves_alone() {
+    let path = wav(&ramp(8000));
+    for audition in [false, true] {
+        let mut s = show(workspace(vec![audio(1, &path, 0)]));
+        let cue = id(1);
+        act(&mut s, TransportAction::Preview { cue, audition });
+        s.run(800);
+        let begins = s.now() as usize;
+        scrub(&mut s, 1, 4000);
+        s.run(800);
+        let heard = frame(s.channel(0)[begins + 600]).unwrap();
+        assert!(
+            (4600.0 - 3.0 * BLOCK as f64..=4600.0).contains(&heard),
+            "{audition} {heard}"
+        );
+        assert_eq!(state(&s, 1), CueState::Idle);
+        s.run(4000);
+        assert!(s.control().is_idle(), "{audition}: ends by itself");
+    }
+}
+
+#[test]
+fn a_drag_edits_nothing_and_works_in_show_mode() {
+    let path = wav(&ramp(8000));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    let (of, request) = (s.request_id(), Request::SetShowMode { on: true });
+    s.send(ClientMessage::Request { id: of, request });
+    start(&mut s, 1);
+    s.run(800);
+    s.take_outbound();
+    let begins = s.now() as usize;
+    let msgs = scrub(&mut s, 1, 4000);
+    s.run(400);
+    assert!(frame(s.channel(0)[begins + 300]).unwrap() > 4000.0);
+    let edits = |m: &ServerMessage| {
+        matches!(
+            m,
+            ServerMessage::ModelChanged { .. } | ServerMessage::Snapshot { .. }
+        )
+    };
+    assert!(!msgs.iter().any(edits), "{msgs:?}");
+}
+
+#[test]
+fn a_burst_of_drags_never_piles_up_streams_or_voices_and_the_last_wins() {
+    let path = wav(&ramp(8000));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    start(&mut s, 1);
+    s.run(400);
+    for k in 0..300u64 {
+        scrub(&mut s, 1, k * 20);
+    }
+    for k in 0..60u64 {
+        scrub(&mut s, 1, k * 100);
+        s.step();
+        let held = (s.control().live_voices(), s.control().held_streams());
+        assert!(held.0 <= 3 && held.1 <= 3, "{held:?}");
+    }
+    let begins = s.now() as usize;
+    scrub(&mut s, 1, 5000);
+    s.run(1200);
+    let msgs = s.take_outbound();
+    assert!(warnings(&msgs).is_empty(), "{:?}", warnings(&msgs));
+    let heard = frame(s.channel(0)[begins + 1000]).unwrap();
+    assert!((5400.0..=6000.0).contains(&heard), "{heard}");
+    act(&mut s, TransportAction::StopAll);
+    s.run(800);
+    assert!(s.control().is_idle());
 }

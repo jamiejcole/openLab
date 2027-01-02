@@ -104,6 +104,11 @@ impl DocCx<'_> {
                     None => return,
                 }
             }
+            TransportAction::Scrub { cue, to, of } => match self.scrub_point(cue, to, of) {
+                Some((to, of)) => TransportAction::Scrub { cue, to, of },
+                // It ended a moment before, or its row counts something else now.
+                None => return self.observe_transport(&action),
+            },
             action => action,
         };
         let scope = orphan_scope(&action);
@@ -396,6 +401,7 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Resume { cue } => Input::Resume { cue },
         TransportAction::Load { cue, at } => Input::Load { cue, time: at },
         TransportAction::Seek { cue, position } => Input::Seek { cue, position },
+        TransportAction::Scrub { cue, to, of } => Input::Scrub { cue, to, of },
         TransportAction::Reset { cue } => Input::Reset { cue },
         TransportAction::RevertFade { cue } => Input::RevertFade { cue },
         TransportAction::PlaylistNext { cue } => Input::PlaylistSkip { cue, back: false },

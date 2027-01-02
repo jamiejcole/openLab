@@ -190,11 +190,11 @@ fn spec() -> impl Strategy<Value = Spec> {
 
 /// The operations a step can be, with repeats for the ones that matter most: most of the show is
 /// GO and Start, with stops, pauses and resumes in between.
-const OPS: [u8; 80] = [
+const OPS: [u8; 84] = [
     1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 7, 8, 9, 10, 11, 12, 12,
     13, 14, 15, 16, 17, 18, 19, 20, 21, 21, 22, 22, 23, 24, 25, 25, 26, 27, 28, 20, 4, 5, 29, 29,
     30, 31, 31, 31, 31, 31, 33, 32, 32, 32, 34, 34, 35, 35, 35, 36, 36, 36, 37, 38, 39, 40, 31, 31,
-    36, 36,
+    36, 36, 41, 41, 41, 41,
 ];
 
 fn step() -> impl Strategy<Value = Step> {
@@ -788,7 +788,8 @@ enum Cmd {
     },
     /// A seek: the voice plays on as `run` from the start of its moved action (an Audio cue's:
     /// its length counted from the move), or `into` samples into its action (a Video cue's: the
-    /// binary plays its plan on from that point and tells its length from the action's top).
+    /// binary plays its plan on from that point and tells its length from the action's top), as
+    /// every cue moved to a time of its action.
     Seek {
         run: RunId,
         into: Option<u64>,
@@ -1426,9 +1427,11 @@ impl Sim {
                     from,
                     at,
                     position,
+                    of,
                 } => {
                     self.known.insert(*run);
-                    let into = self.videos.contains_key(cue).then_some(*position);
+                    let into =
+                        (self.videos.contains_key(cue) || *of != SeekOf::File).then_some(*position);
                     self.queue(*from, *at, Cmd::Seek { run: *run, into });
                     self.rekey_ring(*from, *run);
                     // What comes next for the fresh id goes to the same voice (as a resume).
@@ -3607,6 +3610,16 @@ impl Run {
                 position: f64::from(s.b) / 50.0,
             },
             // Its patch was put on another device while it plays (or a stale report of that).
+            // The line of its row among the active cues is dragged to another time.
+            41 => Input::Scrub {
+                cue: target,
+                to: f64::from(s.b) / 50.0,
+                of: match s.a % 8 {
+                    0 | 1 => ScrubOf::PostWait,
+                    2 => ScrubOf::Pass,
+                    _ => ScrubOf::Action,
+                },
+            },
             33 => match self.engine.run_of(target) {
                 Some(run) if !s.b.is_multiple_of(4) => Input::DeviceMoved { cue: target, run },
                 _ => Input::DeviceMoved {
@@ -4604,12 +4617,137 @@ effects: Default::default(),
     }
 
     #[test]
+    fn a_cue_moved_about_follows_once_and_no_later_than_its_time_left(
+        (kind, steps, lookahead) in (
+            0u8..5,
+            prop::collection::vec((0u64..1500, 0u8..6, 0u16..1400), 1..30),
+            0u64..30,
+        ),
+    ) {
+        moved_about(kind, &steps, lookahead)?;
+    }
+
+    #[test]
     fn engine_invariants(case in case()) {
         invariants(&case)?;
     }
 }
 
 /// Puts `new` in the last group of `level`, up to `depth` groups deep.
+/// A cue of 10 s (a wait, a fade, or a group of such) that follows on is moved, paused and resumed
+/// in any order: the cue after it starts once, when the time its row had left has passed.
+fn moved_about(kind: u8, steps: &[(u64, u8, u16)], lookahead: u64) -> Check {
+    let wait = |n, seconds| cue(n, CueKind::Wait { duration: seconds });
+    let later = |n, pre, seconds| {
+        let mut c = wait(n, seconds);
+        c.pre_wait = pre;
+        c
+    };
+    let group = |mode, children| {
+        let crossfade = Default::default();
+        let kind = CueKind::Group {
+            crossfade,
+            mode,
+            children,
+        };
+        cue(1, kind)
+    };
+    let list = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    let inner = {
+        let mut inner = group(list, vec![wait(5, 2.0), later(6, 1.0, 2.0)]);
+        (inner.id, inner.pre_wait) = (cue_id(4), 2.0);
+        inner
+    };
+    let mut moved = match kind {
+        0 => wait(1, 10.0),
+        1 => {
+            let mut c = cue(1, fade(9));
+            if let CueKind::Fade { duration, .. } = &mut c.kind {
+                *duration = 10.0;
+            }
+            c
+        }
+        2 => group(GroupMode::Timeline, vec![later(3, 1.0, 9.0), inner]),
+        3 => group(list, vec![wait(3, 4.0), later(5, 1.0, 5.0)]),
+        _ => group(list, vec![wait(3, 3.0), inner]),
+    };
+    moved.continue_mode = ContinueMode::AutoFollow;
+    let ws = workspace(vec![moved, memo(2), cue(9, audio())]);
+    let total: u64 = 10_000;
+    let mut engine = CueEngine::new(EngineConfig::new(RATE, lookahead, 1).unwrap());
+    let (c, mut now) = (cue_id(1), 0);
+    let mut follows = Vec::new();
+    // The sample its action ends on, or the time it had left as it was paused.
+    let (mut end, mut held) = (total, None);
+    let mut call = |input, now| {
+        let mut did = Vec::new();
+        while let Some(due) = engine.next_deadline().filter(|due| *due < now) {
+            did.extend(engine.handle(&ws, Input::Tick, due));
+        }
+        did.extend(engine.handle(&ws, input, now));
+        follows.extend((starts(&did).into_iter()).filter(|(cue, _)| *cue == cue_id(2)));
+        (engine.state(c), follows.clone())
+    };
+    call(Input::Tick, 0);
+    call(Input::Start { cue: c }, 0);
+    for &(dt, op, to) in steps {
+        now += dt;
+        let (state, _) = call(Input::Tick, now);
+        // In the window before its end, that is settled.
+        if !state.is_active() || (held.is_none() && end <= now + 2 * lookahead) {
+            break;
+        }
+        match op {
+            0 if held.is_none() => {
+                call(Input::Pause { cue: c }, now);
+                held = Some(end - now);
+            }
+            1 if held.is_some() => {
+                call(Input::Resume { cue: c }, now);
+                end = now + held.take().unwrap_or(0);
+            }
+            0 | 1 => {}
+            _ => {
+                let (to, of) = (f64::from(to) / 100.0, ScrubOf::Action);
+                let left = total.saturating_sub(u64::from(to_samples(to)));
+                call(Input::Scrub { cue: c, to, of }, now);
+                match &mut held {
+                    Some(held) => *held = left,
+                    None => end = now + left,
+                }
+            }
+        }
+    }
+    if held.is_some() {
+        now += 10;
+        let (_, before) = call(Input::Tick, now);
+        prop_assert!(before.is_empty(), "{:?} while paused", before);
+        call(Input::Resume { cue: c }, now);
+        end = now + held.unwrap_or(0);
+    }
+    let mut last = Vec::new();
+    for at in [end, end + lookahead, end + total, end + 2 * total] {
+        last = call(Input::Tick, at).1;
+    }
+    // A child of a group may have started within the window already, on a sample still to come.
+    let window = if kind < 2 { 0 } else { lookahead };
+    prop_assert!(
+        matches!(last[..], [(cue, at)] if cue == cue_id(2) && (end..=end + window).contains(&at)),
+        "{:?}, not once at {}",
+        last,
+        end
+    );
+    Ok(())
+}
+
+/// `seconds` at [`RATE`].
+fn to_samples(seconds: f64) -> u32 {
+    (seconds * f64::from(RATE)).round() as u32
+}
+
 fn put_in_last(level: &mut Vec<Cue>, depth: u8, new: Cue) {
     match level.last_mut().map(|c| &mut c.kind) {
         Some(CueKind::Group { children, .. }) if depth > 0 => put_in_last(children, depth - 1, new),
@@ -4636,7 +4774,9 @@ impl Answered {
             assert!(self.engine.runs_match());
             follow_arms(&mut self.engine, &mut self.ws, &out);
             for action in &out {
-                if let Action::StartVoice { cue, run, .. } = *action {
+                if let Action::StartVoice { cue, run, .. } | Action::SeekVoice { cue, run, .. } =
+                    *action
+                {
                     let frames = self.frames(cue);
                     inputs.push_back(Input::ActionLength { cue, run, frames });
                 }
@@ -4680,6 +4820,20 @@ impl Answered {
                     ..
                 } => {
                     runs.insert(run, (cue, (at + self.frames(cue)).saturating_sub(offset)));
+                }
+                // A paused one is silent where it is moved to.
+                Action::SeekVoice {
+                    cue,
+                    run,
+                    from,
+                    at,
+                    position,
+                    ..
+                } => {
+                    if runs.remove(&from).is_some() {
+                        let end = (at + self.frames(cue)).saturating_sub(position);
+                        runs.insert(run, (cue, end));
+                    }
                 }
                 Action::StopVoice { run, .. } | Action::PauseVoice { run, .. } => {
                     runs.remove(&run);
@@ -4736,7 +4890,12 @@ fn stopped_and_deleted(
         let cue = all[usize::from(which) % all.len()];
         let mut one = None;
         match what % 16 {
-            0..=3 => show.handle(Input::Go { list }, now),
+            0..=2 => show.handle(Input::Go { list }, now),
+            3 => {
+                let to = f64::from(after) / 100.0;
+                let of = ScrubOf::Action;
+                show.handle(Input::Scrub { cue, to, of }, now);
+            }
             4..=7 => show.handle(Input::Start { cue }, now),
             8 | 9 => {
                 for list in &mut show.ws.cue_lists {
@@ -5694,7 +5853,14 @@ fn auditions_beside_the_show(case: &Case) -> Check {
             }),
             21..=24 => {
                 let position = f64::from(s.b) / 100.0;
-                let seek = Input::Seek { cue, position };
+                let seek = match s.a % 2 {
+                    0 => Input::Seek { cue, position },
+                    _ => Input::Scrub {
+                        cue,
+                        to: position,
+                        of: ScrubOf::Action,
+                    },
+                };
                 // A cue that only auditions is moved there, and not loaded for the show.
                 let only_tried =
                     l.beside.audition_state(cue).is_active() && !l.beside.state(cue).is_active();

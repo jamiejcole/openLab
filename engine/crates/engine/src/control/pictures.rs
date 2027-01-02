@@ -2259,6 +2259,8 @@ impl DocCx<'_> {
                 from,
                 at,
                 position,
+                // Its time is its action's, a pass of a loop turned into that (`scrub_point`).
+                of: _,
             } => {
                 // An edit waiting for its sound is followed from the point after the seek, a glide
                 // from there.
@@ -2428,6 +2430,17 @@ impl DocCx<'_> {
             &passes(&top, speed_of(&timing), self.eng.rate.get()),
             file.max(0.0),
         ))
+    }
+
+    /// Where in the action of the playing Video cue `cue` the pass it is in at `own` seconds began.
+    pub(super) fn pass_start(&self, cue: CueId, own: f64) -> Option<f64> {
+        let run = self.side_run_of(cue)?;
+        let live = (self.eng.pictures.live).get(&self.eng.pictures.find(self.doc.id, run)?)?;
+        let (plan, rate) = (live.plan.as_ref()?, self.eng.rate.get());
+        let at = plan.plan_of(frames_of(own, rate), rate);
+        let into = plan_point(&plan.passes, seconds(at, rate))?.into;
+        let began = at.saturating_sub(frames_of(into, rate));
+        Some(seconds(plan.own_of(began, rate), rate))
     }
 
     /// A Video cue's run moved to `position` samples into its action (`Action::SeekVoice`) and

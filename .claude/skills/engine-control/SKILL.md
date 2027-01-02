@@ -182,7 +182,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 |---|---|
 | `LoadVoice` | slice table, `prepare` (or wait for the probe); kept as the run's stream |
 | `LoadVoiceAt { position }` | as `LoadVoice`, the table planned from a file frame (`plan::cue_slices_from`); a `StartVoice` offset 0 uses it. Starts with the cue's fade-in only at the in point |
-| `SeekVoice { run, from, at, position }` | see "Seek" below |
+| `SeekVoice { run, from, at, position, of }` | see "Seek" below; `of: Action` or `Pass` (a scrub): `Voices::scrub`, `position` counted in the action or the pass under way, through the same gate and crossfade |
 | `UnloadVoice` | stream dropped |
 | `StartVoice { run, at, offset }` | loaded stream, else the cue's primed one (offset 0 only), else a fresh `prepare`; `VoiceStart` with the model's levels; then `ActionLength` (below) |
 | `StopVoice { at, fade, ring }` | `ring`: the mixer's `Release` for a voice with effects, which ring on; else mixer `StopVoice` with the curve, also for all that rings of the run. The record goes with `VoiceFinished` |
@@ -239,6 +239,10 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 - **Pause by stop and restart** (a binary without native pause) must restart with the Fade levels and ramps from `fade_ramps(cue, at)` on the resume sample (start with each `value`, then `Ramp` for each still moving), and must never report its stop as `ActionEnded`. This engine pauses natively.
 - **Seek** (`voices/actions.rs`): `SeekVoice` makes a record for the fresh run at the file frame (`moved`) and retires `from`'s (its events are no one's, it shows no progress). A playing `from` plays on until the moved stream is primed (checked each tick, at most `SEEK_PRIME_WAIT` 0.25 s), then one batch stops it with a `SEEK_CROSSFADE` (10 ms linear) fade and starts the moved voice with the same `crossfade` on the same sample; `ActionLength` counts from the move (+ the wait as `delay`).
   - A Video cue's sound takes the rest of its picture's plan from the point instead of a file frame (`SeekTo::Plan`, skill `video`).
+- **Scrub** (`control/scrub.rs`, `voices/scrub.rs`): `scrub_point` judges the message by the row (`rows`, what `progress` is made of): `action` needs a `remaining`, `pass` an endless item with a file position; else only the log row is written and core hears nothing. `to` is cut to the row's length.
+  - The moved voice goes on in the plan it plays (`plan::moved`, `plan::in_pass`), at its rate of now, through the seek's gate, limit and crossfade. A stop or a panic behind it takes both voices, as for a seek.
+  - A Video cue's pass becomes a time of its action (`pass_start`), so picture and sound are moved by the one plan.
+  - A new kind of row, or a change of what `elapsed`, `remaining` or `position` count, changes what a drag sends: keep the two together.
   - An Audio cue's moved record reads the file `from` plays (`VoiceRec::source`, handed to `prepare` as `own`), as a move to another device does: a cue relinked since its start jumps within its old file, and its next start plays the new one (skill `qlab-behaviour` Q902).
   - Relinked, it is planned with the plan `from` plays (`keeps_plan`: `prepare` takes that `Planned` for the cue's trims and slices, which are the new file's). A Video cue's reads the file its sound started with, and that file unreadable fails the run (its picture has moved already).
   - That file lost (its stream fails): as a move (`Voices::lost_file`, reference `patch-slots`), a cue's new file of the same layout is read instead. Otherwise a playing `from` plays on where it was (`give_up_move`, never retried, one `seek_refused` notice per voice, however many seeks are refused); a paused one fails its run. A Video cue's seek has moved its picture, so it fails the run too, with the notice `movie_lost` (skill `video`, Replaced files).

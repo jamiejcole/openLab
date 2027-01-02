@@ -6,6 +6,8 @@ use std::num::NonZeroU32;
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::audition::AuditionOutputs;
 use crate::cue::{FadeCurve, FadeSpec, MediaRef};
 use crate::effects::Medium;
@@ -110,6 +112,30 @@ impl EngineConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RunId(pub u64);
 
+/// What the time a cue is scrubbed to counts: what its row in the list of active cues does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrubOf {
+    /// Its action, from its start to an end that is known.
+    Action,
+    /// The pass under way of a slice that plays until devamped.
+    Pass,
+    /// Its post-wait, once its action is over.
+    PostWait,
+}
+
+/// What the position of an [`Action::SeekVoice`] counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekOf {
+    /// The media file, in frames at the device rate.
+    File,
+    /// The action, as it is shown to count.
+    Action,
+    /// The pass under way of the slice the voice loops in until devamped. The binary goes by
+    /// `SeekOf::Action` if it is in none by then.
+    Pass,
+}
+
 /// Something that happened: an operator command, a timer tick or feedback from the audio side.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
@@ -205,6 +231,17 @@ pub enum Input {
     Seek {
         cue: CueId,
         position: f64,
+    },
+    /// Move a cue that runs or is paused to `to` seconds of what its row counts ([`ScrubOf`]): the
+    /// sound, picture, fade, wait or messages go on from there, or stay paused there; past the
+    /// end is the end, where the cue ends as it does at its own. A running timeline or playlist
+    /// moves its children to where they are at that time. Nothing else is started or sent, and
+    /// what has no such count now (idle, loaded, waiting to start, stopping, no longer in its
+    /// loop) is left as it is, without a word.
+    Scrub {
+        cue: CueId,
+        to: f64,
+        of: ScrubOf,
     },
     /// Return a cue to idle, clearing a runtime failure.
     Reset {
@@ -972,12 +1009,15 @@ pub enum Action {
     /// `paused: run` plays it); a voice not playing yet starts there. Previews too. For a Video
     /// cue's run `position` is samples into the action instead (its picture follows its plan
     /// from there; its sound, if it has any, goes on from the same point of the same plan).
+    /// What `position` counts is `of`; for all but a file frame, the run stands at `position`
+    /// samples into its action from `at` on, and its length is told from there.
     SeekVoice {
         cue: CueId,
         run: RunId,
         from: RunId,
         at: SampleTime,
         position: SampleTime,
+        of: SeekOf,
     },
     /// Move the voice of run `from` to its patch's current output device from sample `at`,
     /// `position` samples into the action (where the run is on `at`): it continues as `run`, a

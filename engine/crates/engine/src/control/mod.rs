@@ -63,6 +63,7 @@ mod prime;
 mod qlab;
 mod reports;
 pub mod runner;
+mod scrub;
 mod seen;
 mod stages;
 pub mod still_reader;

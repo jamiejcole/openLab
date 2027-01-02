@@ -94,6 +94,21 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(position, 3.5)
     }
 
+    /// A `scrub` transport (a row's line let go) decodes to its cue, its time and what that counts.
+    func testScrubTransportDecodesItsCueTimeAndWhatItCounts() throws {
+        let fixtures: [(String, ScrubOf)] = [
+            ("transport_scrub", .action), ("transport_scrub_pass", .pass),
+            ("transport_scrub_post_wait", .postWait),
+        ]
+        for (name, counts) in fixtures {
+            let m = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", name).utf8))
+            guard case .transport(_, .scrub(let cue, _, let of)) = m else { return XCTFail(name) }
+            XCTAssertEqual(cue, "00000000-0000-0000-0000-000000000001")
+            XCTAssertEqual(of, counts)
+        }
+    }
+
     func testTheTimecodeInputOverrideRequestDecodesFromItsFixture() throws {
         let text = try Fixtures.text("client", "request_set_timecode_input_override")
         guard

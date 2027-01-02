@@ -241,6 +241,48 @@ fn to_plays(count: PlayCount) -> Option<Plays> {
     }
 }
 
+/// The table a voice plays once it is moved on or back in `table` (from the top), which it was to
+/// play the last `left` frames of: by as much as from `elapsed` to `to`, from the top at the
+/// earliest and nothing at the end. A loop for ever before the point is passed as one play of it,
+/// and played on if the point is in it. `left` unknown (it loops for ever): `to` counts from the top.
+pub fn moved(table: &[Slice], left: Option<u64>, elapsed: u64, to: u64) -> Vec<Slice> {
+    let Some(left) = left else {
+        return skip(table, to);
+    };
+    let now = total_once(table).saturating_sub(left);
+    let mut into = now.saturating_add(to).saturating_sub(elapsed);
+    for (k, s) in table.iter().enumerate() {
+        if into < once(s) {
+            return skip(table.get(k..).unwrap_or_default(), into);
+        }
+        into -= once(s);
+    }
+    Vec::new()
+}
+
+/// The table a voice plays from `into` frames into a pass of entry `k` of `table`, with `passes`
+/// more of it to come (`None`: for ever): at the pass's end, from the next on.
+pub fn in_pass(table: &[Slice], k: usize, into: u64, passes: Option<u64>) -> Vec<Slice> {
+    let Some(s) = table.get(k) else {
+        return Vec::new();
+    };
+    let into = into.min(s.frames);
+    let rest = Slice {
+        start: s.start.saturating_add(into),
+        frames: s.frames - into,
+        plays: Plays::Times(1),
+        ..*s
+    };
+    let more = match passes {
+        None => Some(Plays::Infinite),
+        Some(n) => u32::try_from(n).ok().filter(|n| *n > 0).map(Plays::Times),
+    };
+    (Some(rest).filter(|r| r.frames > 0).into_iter())
+        .chain(more.map(|plays| Slice { plays, ..*s }))
+        .chain(table.iter().skip(k + 1).copied())
+        .collect()
+}
+
 /// The table after its first `offset` frames have played, loops unrolled.
 pub fn skip(table: &[Slice], offset: u64) -> Vec<Slice> {
     let mut left = offset;
@@ -464,6 +506,42 @@ mod tests {
             frames,
             plays,
         }
+    }
+
+    /// A time of the action moved to: as far from where it is, a loop passed once, and looped on
+    /// when it is moved into.
+    #[test]
+    fn a_table_is_moved_by_time_and_within_a_pass() {
+        let inf = slice(1, 10, 20, Plays::Infinite);
+        let table = [
+            slice(0, 0, 10, Plays::Times(3)),
+            inf,
+            slice(2, 30, 40, Plays::Times(1)),
+        ];
+        let part = |index, start, frames| slice(index, start, frames, Plays::Times(1));
+        // In the last slice 15 in, its loop played for long before it was left.
+        let back = |to| moved(&table, Some(25), 500, to);
+        assert_eq!(back(510), [part(2, 55, 15)]);
+        assert_eq!(back(490), [part(2, 35, 35)]);
+        assert_eq!(back(480), [part(1, 25, 5), inf, table[2]]);
+        let second = [
+            part(0, 5, 5),
+            slice(0, 0, 10, Plays::Times(1)),
+            inf,
+            table[2],
+        ];
+        assert_eq!(back(450), second);
+        assert_eq!(back(0), table);
+        assert!(back(525).is_empty() && back(u64::MAX).is_empty());
+        assert_eq!(moved(&table, None, 7, 15), second);
+        // Within a pass, the passes to come stay.
+        assert_eq!(
+            in_pass(&table, 1, 5, None),
+            [part(1, 15, 15), inf, table[2]]
+        );
+        assert_eq!(in_pass(&table, 1, 99, None), [inf, table[2]]);
+        assert_eq!(in_pass(&table, 0, 5, Some(1)), second);
+        assert_eq!(in_pass(&table, 0, 10, Some(0)), table[1..]);
     }
 
     /// A seek's table: the rest of the slice it lands in (looping on if it loops, its other

@@ -36,6 +36,7 @@ mod repeats;
 mod revert;
 mod rng;
 mod run;
+mod scrub;
 mod second;
 mod seek;
 mod send;
@@ -972,6 +973,7 @@ impl CueEngine {
                 }
             }
             Input::Seek { cue, position } => self.seek(cue, position, cx),
+            Input::Scrub { cue, to, of } => self.scrub(cue, to, of, cx),
             Input::Reset { cue } => {
                 if self.known(cue, cx) {
                     self.reset_tree(cue, cx);

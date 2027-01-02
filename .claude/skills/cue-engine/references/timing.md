@@ -82,6 +82,16 @@ Started at `S`, pre-wait `P`, post-wait `W`: action starts at `A = S + P`.
 - The moved voice is given every level Fade cues hold or move (`Ramp` 0 frames at the value, then the rest of a moving ramp) and its duck (`DuckVoice`), and a pending devamp is sent again (a paused one gets it on its resume). Paused stays paused; the resume plays from the point (offset 0).
 - A burst costs core one fresh id per seek; the binary coalesces.
 
+### Scrub (a row's line let go at another time)
+`Scrub { cue, to, of }` (`scrub.rs`) moves a cue that runs. It starts, loads and sends nothing, warns of nothing, and every end and continue still comes by itself.
+- Idle, loaded, pre-waiting, broken, or fading out (`stop_end`, a panic, a stopping group): nothing.
+- With a voice: `SeekVoice { of: Action | Pass }` through `move_voice`, the path a seek takes (fresh run, levels and duck given again). Offsets count the action, not the file; the binary plans from there and answers `ActionLength`.
+- With none and a known end (Wait, Fade, messages sent over a time): `scrub_silent` moves `action_offset` and the end. A Wait's post-wait is its action and goes along; any other auto-continue keeps its time.
+- A Fade's ramps (`move_fade`, `patch_fade_move`): a step of `edit_frames` to the curve's value at the end of the step, then the rest of the way by `resume_fade`. Paused: held at the value, and the resume goes on. A level another Fade or the operator took over is left.
+- `of: PostWait`: the pending continue alone, its action over.
+- Group (timeline, playlist): a child that can go on as the same run is moved in place (`scrub_in_place`); any other is cleared and loaded to its time by what a load to time uses (`aim_in_pass`, `load_aimed`), then started, or on the resume if paused. Children done by then are cut with no continue (`pass_over`). Start-first and random groups are left alone.
+- Paused at the end: `pending` holds the exit, so the end and its follow come once, on the resume.
+
 ### Moving to another device (`DeviceMoved`, AUD-07)
 `Input::DeviceMoved { cue, run }` (from the binary: the run's patch now plays on another output device; `seek.rs` `device_moved`) moves the sound there in step, as QLab 5 does (skill `qlab-behaviour` Q450).
 - Only a run in its action with a started voice, not broken and not stopping with a fade (`stop_end`: it ends where it is); a stale run id, a pre-wait (its start plays on the patch's device then) or a post-wait after the sound changes nothing.

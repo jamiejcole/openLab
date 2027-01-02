@@ -348,6 +348,14 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
                 audition: false,
             },
         ),
+        (
+            "scrub",
+            TransportAction::Scrub {
+                cue: c,
+                to: 3.5,
+                of: ScrubOf::Action,
+            },
+        ),
     ]
 }
 
@@ -4013,6 +4021,7 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Resume { .. }
             | TransportAction::Load { .. }
             | TransportAction::Seek { .. }
+            | TransportAction::Scrub { .. }
             | TransportAction::Reset { .. }
             | TransportAction::TriggerReleased { .. }
             | TransportAction::StartList { .. }
@@ -4026,7 +4035,7 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 34);
+    assert_eq!(all_actions().len(), 35);
     assert_eq!(all_requests().len(), 79);
 }
 
@@ -4363,6 +4372,33 @@ fn malformed_input_is_an_error_never_a_panic() {
     }
 }
 
+/// The time a running cue is moved to: not before the start, a number, and it says what it counts.
+#[test]
+fn a_scrub_out_of_range_is_bad_request() {
+    let decode = |to: &str, of: &str| {
+        decode_client(&format!(
+            r#"{{"type":"transport","id":1,"action":{{"type":"scrub","cue":"00000000-0000-0000-0000-000000000001","to":{to}{of}}}}}"#
+        ))
+    };
+    let action = r#","of":"action""#;
+    assert!(decode("0", action).is_ok() && decode("1e300", action).is_ok());
+    let field = "transport.scrub.to";
+    assert_eq!(
+        decode("-0.01", action),
+        Err(ProtocolError::OutOfRange { field })
+    );
+    for (to, of) in [
+        ("1e999", action),
+        ("null", action),
+        ("1", ""),
+        ("1", r#","of":"file""#),
+    ] {
+        assert!(decode(to, of).is_err(), "{to} {of}");
+    }
+    let (cue, to, of) = (cue_id(1), f64::NAN, ScrubOf::Action);
+    assert!(encode_client(&transport(1, TransportAction::Scrub { cue, to, of })).is_err());
+}
+
 /// A `batch` is refused whole when it is empty, too long, names a cue twice, carries
 /// an action that is not per-cue (a nested batch among them) or an item out of range.
 /// AUD-14: a `waveform` request needs a finite range that is not empty, and 1 to
@@ -4696,6 +4732,11 @@ fn a_batch_is_refused_whole_unless_well_formed() {
         TransportAction::ResetAll,
         TransportAction::TriggerReleased { cue: cue_id(2) },
         TransportAction::StopPreview { cue: None },
+        TransportAction::Scrub {
+            cue: cue_id(2),
+            to: 1.0,
+            of: ScrubOf::Action,
+        },
         TransportAction::Batch {
             actions: vec![start(2)],
         },
@@ -6373,6 +6414,16 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     );
     let over = TransportAction::Panic { over: Some(1.5) };
     add("transport_panic_over", client(transport(311, over)));
+    for (id, name, to, of) in [
+        (313, "pass", 1.25, ScrubOf::Pass),
+        (314, "post_wait", 0.0, ScrubOf::PostWait),
+    ] {
+        let action = TransportAction::Scrub { cue: c, to, of };
+        add(
+            &format!("transport_scrub_{name}"),
+            client(transport(id, action)),
+        );
+    }
     for (n, (name, action)) in audition_actions().into_iter().enumerate() {
         let name = format!("transport_{name}_audition");
         add(&name, client(transport(300 + n as u64, action)));
@@ -7752,6 +7803,12 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         arb_cue().prop_map(|cue| TransportAction::Resume { cue }),
         (arb_cue(), arb_time()).prop_map(|(cue, at)| TransportAction::Load { cue, at }),
         (arb_cue(), arb_time()).prop_map(|(cue, position)| TransportAction::Seek { cue, position }),
+        (
+            arb_cue(),
+            arb_time(),
+            prop::sample::select(vec![ScrubOf::Action, ScrubOf::Pass, ScrubOf::PostWait])
+        )
+            .prop_map(|(cue, to, of)| TransportAction::Scrub { cue, to, of }),
         arb_cue().prop_map(|cue| TransportAction::Reset { cue }),
         arb_cue().prop_map(|cue| TransportAction::TriggerReleased { cue }),
         arb_cue().prop_map(|cue| TransportAction::RevertFade { cue }),
@@ -8891,6 +8948,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("transport resume", Run),
         ("transport load", Run),
         ("transport seek", Run),
+        ("transport scrub", Run),
         ("transport reset", Run),
         ("transport revert_fade", Run),
         ("transport playlist_next", Run),

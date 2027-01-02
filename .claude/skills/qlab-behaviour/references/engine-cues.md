@@ -322,3 +322,12 @@ Q2235 | A written unknown number, `none`, empty text, cue that is no child or st
 Q2236 | openLab differs on a current-cue write: a paused playlist resumes with the paused cue stopped (QLab starts the new cue, the group still reading paused); a disarmed child or playlist is left and answered with an error (QLab then reads `none`, no error) | decided 2027-01-02
 Q2237 | Also differs: a timeline group reads an error (QLab `none`); a grandchild is an error that starts nothing (QLab answers an error yet starts it in the inner playlist) | decided 2027-01-02
 Q2238 | A current-cue write to a playlist in its pre-wait, stopping or devamped is left and answered with an error, like a child that would not start; shuffled, the pass goes on from the written cue, and a pass not yet drawn opens with it | assumed 2027-01-02 (searched: OSC dictionary p. 482)
+
+## Scrub (dragging the line of a row in the list of active cues)
+Q2239 | The sound moves once, when the line is let go; a click alone moves it too. Paused, it stays paused there and resumes from there; let go at the end, it stays paused and its follow comes on the resume | measured in 5.6.5
+Q2240 | In an endless loop the row is the pass, and let go at its end the next pass starts; a slice played three times has a row of its whole length and ends at its end; at rate 2 the row is half the length | measured in 5.6.5
+Q2241 | A drag works in Show Mode and is no edit (no undo step, no edited mark). In a group only the child's own row moves the child alone | measured in 5.6.5
+Q2242 | A cue fading out in a panic: QLab moves it and the panic still ends on time. openLab leaves it where it is; the fade ends on time in both | measured in 5.6.5, differs on purpose
+Q2243 | A press on the row of a pre-waiting cue: QLab skips the wait. openLab does nothing, so a slip starts no cue | measured in 5.6.5, differs on purpose
+Q2244 | Text, Network, MIDI and still-image cues are moved as any other with a length; the value of the new point is sent once, and nothing of what lies between; a live input has no time to move to | assumed (not measured in QLab; searched: active cues, scrub, load to time)
+Q2245 | A running timeline or playlist moved by its row has its children where they are at that time. Commands and continues passed over are not carried out; a Fade already done is not taken back; a child the operator stopped comes back if the time falls in it; start-first and random groups have no time to move to | assumed (not measured in QLab; searched: group active cues, load to time group)
