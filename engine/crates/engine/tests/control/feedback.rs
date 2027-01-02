@@ -6,7 +6,9 @@
 
 use crate::show::*;
 use openlab_core::protocol::{TransportAction, WireCueState, WireProblem, WireWarning};
-use openlab_core::{ContinueMode, CueKind, CueState, FadeCurve, FadeLevels, GroupMode, db_to_gain};
+use openlab_core::{
+    ContinueMode, CueKind, CueState, FadeCurve, FadeLevels, GroupMode, ScrubOf, db_to_gain,
+};
 
 #[test]
 fn a_pause_on_the_end_sample_comes_after_the_known_end() {
@@ -1466,6 +1468,11 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
                 7 => TransportAction::HardStop { cue: c },
                 8 => TransportAction::Pause { cue: c },
                 9 => TransportAction::Resume { cue: c },
+                10 if next(2) == 0 => TransportAction::Scrub {
+                    cue: c,
+                    to: next(20) as f64 / 10.0,
+                    of: [ScrubOf::Action, ScrubOf::Pass, ScrubOf::PostWait][next(3) as usize],
+                },
                 10 => TransportAction::Seek {
                     cue: c,
                     position: next(20) as f64 / 10.0,

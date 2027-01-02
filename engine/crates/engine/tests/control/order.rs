@@ -24,7 +24,7 @@ use openlab_core::protocol::{
 use openlab_core::{
     ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueListId,
     CueProperty, CueState, FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand,
-    MidiControl, MidiTrigger, NumberAssignment, OscControlAction, PictureLook, Position,
+    MidiControl, MidiTrigger, NumberAssignment, OscControlAction, PictureLook, Position, ScrubOf,
     SecondTrigger, Stage, TriggerChannel, Workspace, WorkspaceSetting,
 };
 use openlab_engine::control::guests::{
@@ -805,6 +805,13 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
             position,
         })
     };
+    let scrub = |to| {
+        Do(TransportAction::Scrub {
+            cue: id(1),
+            to,
+            of: ScrubOf::Action,
+        })
+    };
     let fade = Do(TransportAction::Start {
         cue: id(3),
         audition: false,
@@ -832,6 +839,14 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
             vec![pause(1), next(), resume(1)],
             vec![seek(0.1), next(), pause(1), resume(1)],
             vec![fade.clone(), seek(0.2), Delete(2), Undo],
+            vec![
+                scrub(0.1),
+                next(),
+                scrub(0.3),
+                pause(1),
+                scrub(0.2),
+                resume(1),
+            ],
         ] {
             let (left, levels) = heard(&first, &script(&touch, stop_all));
             let fades = matches!(stop_all, Do(TransportAction::Panic { .. }));
